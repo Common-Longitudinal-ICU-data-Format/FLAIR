@@ -32,13 +32,16 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
   <h1>Extubation Failure within 24 Hours</h1>
 
   <p class="lead">
-    Thirty minutes before the first confirmed extubation, predict whether the
+    Five minutes before the first confirmed extubation, predict whether the
     patient will require reintubation in the 24 hours after it. Death without
     reintubation in that window is excluded to avoid labeling palliative
     extubations as failures. One prediction per hospitalization, anchored at a
     single per-encounter event: <code>prediction_dttm = t_extub − 5 min</code>,
-    which is also the feature cutoff, while the 24h label window is measured from
-    <code>t_extub</code> itself.
+    which is also the data boundary (data at or before it may be used, nothing after),
+    while the 24h label window is measured from <code>t_extub</code> itself. Only the
+    <em>first</em> extubation is modelled: an encounter whose first IMV episode is
+    shorter than 6h or ends in a tracheostomy is excluded, not moved on to its next
+    episode.
     The key algorithmic ingredient is the
     <strong>consensus-window IMV episode detector</strong>
     (<code>flair_benchmark.cohort.events.detect_imv_episodes</code>), which distinguishes a
@@ -116,7 +119,7 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
     <dd>\(t_{\text{reint}}^i = s^2_i\) if \(E^2_i\) exists, \(+\infty\) otherwise.</dd>
     <dt>Death time</dt>
     <dd>\(t_{\text{death}}^i\) from <code>patient.death_dttm</code>; \(+\infty\) if null.</dd>
-    <dt>Prediction time / feature cutoff</dt>
+    <dt>Prediction time (the data boundary)</dt>
     <dd>\(t_{\text{pred}}^i = t_{\text{extub}}^i - 5\text{min}\). Features obey
       \(t \le t_{\text{pred}}^i\); the label horizon below is <em>not</em> shifted with it.</dd>
     <dt>Label horizon</dt>
@@ -144,9 +147,9 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
     <li>Age at admission \(\ge 18\) with valid <code>admission_dttm</code> and <code>discharge_dttm</code>.</li>
     <li>\(\ge 1\) ICU ADT record.</li>
     <li>First IMV episode (<code>episode_index = 1</code>) has non-null <code>episode_end_dttm</code> (a confirmed extubation exists).</li>
-    <li>First IMV episode lasts \(\ge\) <code>MIN_IMV_HOURS = 6</code> hours (<code>episode_end_dttm − episode_start_dttm</code>): a brief peri-procedural intubation is not the weaning decision this task models. The 15/30-minute consensus windows below are artifact filters, not a cohort criterion.</li>
+    <li>First IMV episode lasts \(\ge\) <code>MIN_IMV_HOURS = 6</code> hours (<code>episode_end_dttm − episode_start_dttm</code>): a brief peri-procedural intubation is not the weaning decision this task models. The 15/30-minute consensus windows below are artifact filters, not a cohort criterion. An encounter whose first episode fails this is excluded; its later episodes are not used.</li>
     <li><strong>Exclude</strong> pre-existing tracheostomy (<code>is_pre_existing_trach</code>).</li>
-    <li><strong>Exclude</strong> first episode closed by a trach sentinel (±1 min tolerance via <code>TRACH_CLOSURE_TOLERANCE_MIN = 1</code>; <code>_drop_trach_closed</code>).</li>
+    <li><strong>Exclude</strong> first episode closed by a trach sentinel (±1 min tolerance via <code>TRACH_CLOSURE_TOLERANCE_MIN = 1</code>; <code>_drop_trach_closed</code>). The encounter is excluded, not moved on to its next episode.</li>
     <li><strong>Exclude</strong> death within 24h post-extubation without reintubation (palliative extubation).</li>
     <li><strong>Exclude</strong> ambiguous censoring (discharged alive &lt;24h post-extubation with no death and no reintubation).</li>
   </ul>
@@ -193,12 +196,12 @@ flowchart TD
   detect["detect_imv_episodes<br/>consensus state machine<br/>IMV ≥ 15min start; non-IMV ≥ 30min close;<br/>trach sentinel closes &amp; halts"]
   filter["episodes.filter(<br/>episode_index = 1 ∧ episode_end_dttm ≠ ∅<br/>∧ duration ≥ 6h ∧ ¬is_pre_existing_trach)"]
   trach["_drop_trach_closed<br/>trach row within ±1min of episode_end"]
-  pred["t_extub = first extubation<br/>= episode_end_dttm of episode₁<br/>prediction_dttm = feature_cutoff_dttm<br/>= t_extub − 5 min"]
+  pred["t_extub = first extubation<br/>= episode_end_dttm of episode₁<br/>prediction_dttm<br/>= t_extub − 5 min"]
   reint["join reintubation<br/>= episode_start_dttm of episode₂ (left join)"]
   lab["label = reintubated_in_24h"]
   decide{"reintubated,<br/>OR no death and obs_end ≥ t_extub + 24h?"}
   split["train/test split<br/>(temporal; random 75/25 for site=mimic)"]
-  out(["output parquet<br/>(label_extubation_failure_24h,<br/>prediction_dttm, extubation_dttm,<br/>feature_cutoff_dttm, split)"])
+  out(["output parquet<br/>(label_extubation_failure_24h,<br/>prediction_dttm, extubation_dttm,<br/>split)"])
   xicu["EXCLUDE: no ICU ADT"]
   ximv["EXCLUDE: no IMV episode"]
   xpre["EXCLUDE: pre-existing trach<br/>OR no confirmed extubation"]
@@ -238,7 +241,7 @@ flowchart TD
     <li>Join encounter-level \(t_{\text{death}}^i\) and \(t_{\text{disch}}^i\).</li>
     <li>Compute \(y_i = \texttt{\_reintub}\).</li>
     <li>Drop death-only palliative extubations and ambiguous censoring rows (the diamond).</li>
-    <li>Set <code>prediction_dttm = feature_cutoff_dttm =</code> \(t_{\text{extub}}^i - 5\text{min}\); carry \(t_{\text{extub}}^i\) as <code>extubation_dttm</code> so the lead is auditable from the cohort alone.</li>
+    <li>Set <code>prediction_dttm =</code> \(t_{\text{extub}}^i - 5\text{min}\); carry \(t_{\text{extub}}^i\) as <code>extubation_dttm</code> so the lead is auditable from the cohort alone. <code>prediction_dttm</code> is the prediction time and the data boundary.</li>
     <li>Apply the train/test split (temporal; random 75/25 for <code>site="mimic"</code>), keyed on \(t_{\text{pred}}^i\); select <code>OUTPUT_COLS</code>; persist as parquet.</li>
   </ol>
 
@@ -294,7 +297,7 @@ flowchart TD
     <code>create_wide_dataset</code>, for instance — would hand a "should we
     extubate?" model the row announcing the extubation. Cutting features 5 minutes
     back puts that row on the far side of
-    the boundary, so an inclusive <code>time ≤ feature_cutoff_dttm</code> comparison
+    the boundary, so an inclusive <code>time ≤ prediction_dttm</code> comparison
     is correct with no per-task strictness. The lead is short enough that the SBT and
     the last recorded vent settings — the strongest signal this task has — remain on
     the visible side.
@@ -308,7 +311,7 @@ flowchart TD
 
   <h4>Why the threshold is 0.10</h4>
   <p>
-    A decision threshold is not a cutoff, it is the exchange rate between the two
+    A decision threshold is not a boundary, it is the exchange rate between the two
     harms. You are indifferent between the arms when
     <code>t / (1&minus;t) = harm(one unnecessary continued intubation) /
     harm(one failed extubation)</code>, so <code>0.10</code> encodes
@@ -349,11 +352,11 @@ flowchart TD
   </p>
   <p>
     For the same reason the feature window ends at <code>prediction_dttm</code>
-    (<code>feature_cutoff_dttm = prediction_dttm = t_extub − 5 min</code>, inclusive:
-    features obey \(t \le\) <code>feature_cutoff_dttm</code>). The extubation
+    (<code>prediction_dttm = t_extub − 5 min</code>, inclusive:
+    features obey \(t \le\) <code>prediction_dttm</code>). The extubation
     timestamp <code>extubation_dttm</code> is the first non-IMV respiratory-support
     row, i.e. the row announcing the extubation; the 5-minute lead keeps it on the far
-    side of the cutoff. A model asked
+    side of the prediction time. A model asked
     &ldquo;should we extubate?&rdquo; must not be shown the extubation.
   </p>
 

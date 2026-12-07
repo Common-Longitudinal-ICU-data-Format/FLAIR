@@ -64,7 +64,7 @@ def _blas_single_thread():
 # subgroups). prediction_dttm doubles as a join key for multi-row-per-stay tasks.
 # (The Table 1 is generated at task-generation time — see cohort/table1.py.)
 _CONTEXT_COLS = ["window_number", "prediction_dttm", "admission_dttm",
-                 "hospitalization_join_id",
+                 "hospitalization_join_id", "window_end_dttm",
                  "age_at_admission", "sex_category", "race_category",
                  "ethnicity_category"]
 

@@ -287,7 +287,7 @@ def test_cohort_sha256_order_free_and_label_sensitive():
 
     t = [datetime(2020, 1, d) for d in (1, 2, 3, 4)]
     df = pl.DataFrame({"hospitalization_join_id": ["a", "a", "b", "c"],
-                       "prediction_dttm": t, "feature_cutoff_dttm": t,
+                       "prediction_dttm": t,
                        "label_x": [0, 1, 0, 1], "split": ["train", "train", "test", "test"],
                        "age_at_admission": [50, 50, 60, 70]})   # not hashed
     h = cohort_sha256(df, "label_x")
@@ -299,3 +299,21 @@ def test_cohort_sha256_order_free_and_label_sensitive():
     tr = cohort_sha256(df.filter(pl.col("split") == "train"), "label_x")
     te = cohort_sha256(df.filter(pl.col("split") == "test"), "label_x")
     assert len({h, tr, te}) == 3
+
+
+def test_age_is_capped_at_89_and_publishes_no_min_max():
+    """Ages above 89 are HIPAA identifiers: every age statistic is computed on
+    ages capped at 89, and age never publishes min / max."""
+    from flair_benchmark.cohort.table1 import AGE_CAP, _continuous_stats
+
+    df = pl.DataFrame({"age_at_admission": [30, 40, 50, 60, 70, 80, 95, 101, 110, 123]})
+    st = _continuous_stats(df, "age_at_admission")
+    assert AGE_CAP == 89
+    assert "min" not in st and "max" not in st
+    assert st["q75"] <= 89 and st["median"] <= 89
+    capped = pl.Series([30, 40, 50, 60, 70, 80, 89, 89, 89, 89]).cast(pl.Float64)
+    assert st["mean"] == round(float(capped.mean()), 2)
+
+    # other continuous variables keep min / max
+    other = _continuous_stats(pl.DataFrame({"sofa_max": list(range(10))}), "sofa_max")
+    assert other["min"] == 0 and other["max"] == 9

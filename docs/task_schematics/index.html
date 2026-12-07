@@ -48,8 +48,8 @@
     <a class="card" href="icu_readmission.html">
       <span class="tid">TASK · one-per-stay</span>
       <h3>Unplanned ICU Readmission</h3>
-      <p>At first-ICU discharge, will the patient return to the ICU later in the
-         same hospitalization through an unplanned path? ADT-only.</p>
+      <p>At first-ICU discharge, will the patient reach a Ward and later return
+         to the ICU in the same hospitalization? Planned returns are excluded. ADT-only.</p>
     </a>
   </div>
 
@@ -111,11 +111,11 @@
   <p>
     Each task ends with a train/test split
     (<code>flair_benchmark.cohort.stitch.assign_split</code>, keyed on
-    <code>prediction_dttm</code>): temporal (oldest 75% train, newest 25% test,
-    or explicit <code>--train-end</code>/<code>--test-start</code> dates;
-    deterministic random 75/25 for <code>site="mimic"</code> when no dates are
-    given), and persists a parquet with the label column,
-    <code>split</code>, and demographics. Datetimes are naive wall-clock-local
+    <code>prediction_dttm</code>): temporal (oldest 75% train, newest 25% test);
+    deterministic random 75/25 for <code>site="mimic"</code>. There are no split
+    options. It persists a parquet with <code>prediction_dttm</code> (the prediction
+    time and the only data boundary: data at or before it may be used, nothing after),
+    the label column, <code>split</code>, and demographics. Datetimes are naive wall-clock-local
     per <code>cfg["timezone"]</code>; literal hours (e.g. 07:00) are local
     hospital time. Tasks are heavily class-imbalanced, so <strong>AUPRC is
     reported alongside AUROC</strong>.

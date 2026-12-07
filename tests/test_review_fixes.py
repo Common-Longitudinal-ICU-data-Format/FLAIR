@@ -17,7 +17,7 @@ from flair_benchmark.cohort.events import (
     compute_readmission_timing,
     detect_imv_episodes,
 )
-from flair_benchmark.cohort.stitch import _split_cutoff, assign_split
+from flair_benchmark.cohort.stitch import _split_boundary, assign_split
 from flair_benchmark.meds_etl._emit import emit_events
 from flair_benchmark.report._stats import suppress_confusion
 
@@ -335,9 +335,9 @@ def test_split_works_without_a_patient_id_column():
 
 
 @pytest.mark.parametrize("n,expected", [(1, 1), (2, 1), (3, 2), (4, 3), (100, 75)])
-def test_split_cutoff_never_empties_an_arm(n, expected):
+def test_split_boundary_never_empties_an_arm(n, expected):
     """int(n * 0.75) was 0 for n == 1: a single-block cohort got no train rows."""
-    assert _split_cutoff(n, 0.75) == expected
+    assert _split_boundary(n, 0.75) == expected
 
 
 def test_two_block_cohort_carries_both_arms():

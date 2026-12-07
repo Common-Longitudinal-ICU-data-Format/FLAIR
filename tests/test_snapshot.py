@@ -50,7 +50,7 @@ def test_content_hashes_ignore_row_order_and_file_times(tmp_path):
 
     t = datetime(2024, 1, 1)
     cohort = pl.DataFrame({"hospitalization_join_id": ["e1", "e3"], "prediction_dttm": [t, t],
-                           "feature_cutoff_dttm": [t, t], "y": [0, 1], "split": ["train", "test"]})
+                           "y": [0, 1], "split": ["train", "test"]})
     assert cohort_sha256(cohort, "y") == cohort_sha256(cohort.reverse(), "y")
 
 

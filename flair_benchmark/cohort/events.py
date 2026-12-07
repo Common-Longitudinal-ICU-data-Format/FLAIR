@@ -47,8 +47,12 @@ import polars as pl
 #   4. The 1st merged ICU group gives first_icu_start/end_time. By default the 2nd
 #      ICU group is the readmission; Task 5 selects the first later ICU with a Ward
 #      group between it and the first ICU.
-#   5. Flag direct ICU discharge (last location is ICU, so there was no chance
-#      to readmit) and intermediate ER (ER after the first location).
+#   5. Flag, relative to the FIRST (index) ICU stay only:
+#        has_post_index_adt  any location group after the index ICU stay (False
+#                            = discharged / no data after the index ICU stay)
+#        has_planned_return  the next ICU group after the index stay starts
+#                            before any Ward (ICU -> non-Ward -> ICU): a planned
+#                            return, not an unplanned readmission.
 #
 # Step order matters: merging BEFORE the allowed-gap drop is what lets a trip
 # charted as several allowed categories be recognised as one interval. Dropping
@@ -61,8 +65,8 @@ import polars as pl
 ALLOWED_ICU_GAP_LOCATIONS = frozenset({"Procedural", "Radiology", "Dialysis"})
 
 # Coarse location buckets. Anything not explicitly relevant becomes "Other".
-# Whether ICU -> Other -> ICU counts as a readmission depends on the caller's
-# require_ward_return (icu_readmission passes True, so it does not).
+# ICU -> Other/ER -> ICU with no Ward in between is never an unplanned
+# readmission: it sets has_planned_return, and icu_readmission excludes the stay.
 LOCATION_MAPPING = {
     "icu": "ICU",
     "ward": "Ward",
@@ -83,8 +87,8 @@ _READMISSION_SCHEMA = {
     "first_icu_start_time": pl.Datetime,
     "first_icu_end_time": pl.Datetime,
     "second_icu_start_time": pl.Datetime,
-    "is_direct_icu_discharge": pl.Boolean,
-    "has_intermediate_er": pl.Boolean,
+    "has_post_index_adt": pl.Boolean,
+    "has_planned_return": pl.Boolean,
 }
 
 
@@ -137,10 +141,11 @@ def compute_readmission_timing(
     Columns returned:
       hospitalization_id, first_icu_start_time, first_icu_end_time,
       second_icu_start_time (null if no unplanned readmission),
-      is_direct_icu_discharge (bool), has_intermediate_er (bool)
+      has_post_index_adt (bool), has_planned_return (bool)
 
     When require_ward_return is true, second_icu_start_time is the first later ICU
-    with an intervening Ward. The first ICU timing and all other flags are unchanged.
+    with an intervening Ward (an unplanned ICU readmission). The first ICU timing
+    and the flags do not depend on it.
     """
     if adt.height == 0:
         return _empty_readmission_frame()
@@ -193,19 +198,25 @@ def compute_readmission_timing(
         "hospitalization_id",
         pl.col("in_dttm").alias("first_icu_start_time"),
         pl.col("out_dttm").alias("first_icu_end_time"),
+        pl.col("_loc_rank").alias("_first_icu_loc_rank"),
+    ])
+    ranks = first_icu.select(["hospitalization_id", "_first_icu_loc_rank"])
+
+    # First Ward group after the index ICU stay.
+    first_ward = (
+        merged.filter(pl.col("std_location") == "Ward")
+        .join(ranks, on="hospitalization_id", how="inner")
+        .filter(pl.col("_loc_rank") > pl.col("_first_icu_loc_rank"))
+        .group_by("hospitalization_id")
+        .agg(pl.col("_loc_rank").min().alias("_first_ward_loc_rank"))
+    )
+    # Next ICU group after the index stay (whatever lies between).
+    next_icu = icu.filter(pl.col("_icu_rank") == 2).select([
+        "hospitalization_id",
+        pl.col("_loc_rank").alias("_next_icu_loc_rank"),
+        pl.col("in_dttm").alias("_next_icu_start"),
     ])
     if require_ward_return:
-        first_icu_rank = icu.filter(pl.col("_icu_rank") == 1).select([
-            "hospitalization_id",
-            pl.col("_loc_rank").alias("_first_icu_loc_rank"),
-        ])
-        first_ward = (
-            merged.filter(pl.col("std_location") == "Ward")
-            .join(first_icu_rank, on="hospitalization_id", how="inner")
-            .filter(pl.col("_loc_rank") > pl.col("_first_icu_loc_rank"))
-            .group_by("hospitalization_id")
-            .agg(pl.col("_loc_rank").min().alias("_first_ward_loc_rank"))
-        )
         second_icu = (
             icu.filter(pl.col("_icu_rank") > 1)
             .join(first_ward, on="hospitalization_id", how="inner")
@@ -214,35 +225,31 @@ def compute_readmission_timing(
             .agg(pl.col("in_dttm").min().alias("second_icu_start_time"))
         )
     else:
-        second_icu = icu.filter(pl.col("_icu_rank") == 2).select([
+        second_icu = next_icu.select([
             "hospitalization_id",
-            pl.col("in_dttm").alias("second_icu_start_time"),
+            pl.col("_next_icu_start").alias("second_icu_start_time"),
         ])
 
-    # 5. Direct ICU discharge (last merged location is ICU).
-    last_loc = merged.group_by("hospitalization_id").agg(
-        pl.col("std_location").sort_by("in_dttm").last().alias("_last")
-    ).select([
-        "hospitalization_id",
-        (pl.col("_last") == "ICU").alias("is_direct_icu_discharge"),
-    ])
-
-    # Intermediate ER (ER appears after the first location).
-    inter_er = (
-        merged.filter((pl.col("_loc_rank") > 1) & (pl.col("std_location") == "ER"))
-        .select("hospitalization_id")
-        .unique()
-        .with_columns(pl.lit(True).alias("has_intermediate_er"))
-    )
+    # 5. Flags relative to the index ICU stay.
+    last_rank = merged.group_by("hospitalization_id").agg(
+        pl.col("_loc_rank").max().alias("_last_loc_rank"))
 
     result = (
-        first_icu.join(second_icu, on="hospitalization_id", how="left")
-        .join(last_loc, on="hospitalization_id", how="left")
-        .join(inter_er, on="hospitalization_id", how="left")
+        first_icu
+        .join(second_icu, on="hospitalization_id", how="left")
+        .join(last_rank, on="hospitalization_id", how="left")
+        .join(first_ward, on="hospitalization_id", how="left")
+        .join(next_icu.drop("_next_icu_start"), on="hospitalization_id", how="left")
         .with_columns([
-            pl.col("is_direct_icu_discharge").fill_null(False),
-            pl.col("has_intermediate_er").fill_null(False),
+            (pl.col("_last_loc_rank") > pl.col("_first_icu_loc_rank"))
+                .fill_null(False).alias("has_post_index_adt"),
+            (
+                pl.col("_next_icu_loc_rank").is_not_null()
+                & (pl.col("_first_ward_loc_rank").is_null()
+                   | (pl.col("_next_icu_loc_rank") < pl.col("_first_ward_loc_rank")))
+            ).alias("has_planned_return"),
         ])
+        .select(list(_READMISSION_SCHEMA))
     )
     return result
 

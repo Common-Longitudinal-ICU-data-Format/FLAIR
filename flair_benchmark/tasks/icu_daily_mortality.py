@@ -36,7 +36,7 @@ Pipeline (see flair_benchmark/cohort/encounter.py):
   2. Broadcast label from the encounter's final discharge_category
      (null-safe — null and Still Admitted become 0)
   3. assign_split() per encounter block by prediction_dttm
-     (prediction_dttm is the no-data-after cutoff; all prior history is usable)
+     (prediction_dttm is the prediction time: data at or before it is usable, nothing after)
 
 Timezone note:
   clifpy returns tz-aware datetimes typed to cfg["timezone"]; flair_benchmark.cohort.clif
@@ -48,7 +48,7 @@ from __future__ import annotations
 
 import polars as pl
 
-from flair_benchmark.cohort.clif import read_clif_config
+from flair_benchmark.cohort.clif import read_flair_config
 from flair_benchmark.cohort.encounter import build_icu_encounter_cohort
 from flair_benchmark.cohort.stitch import assign_split
 from flair_benchmark.cohort.strobe import record
@@ -102,13 +102,18 @@ META = {
 
 OUTPUT_COLS = [
     "hospitalization_id", "hospitalization_join_id", "prediction_dttm",
+    # End of the stay's prediction window (first ICU stay end / discharge /
+    # death). EVALUATION ONLY — it is future information relative to every
+    # row's prediction_dttm and must never be used as a feature. The report uses
+    # it for the peak-score lead time (report/hospitalization_level.py).
+    "window_end_dttm",
     META["label_column"], "split",
     "age_at_admission", "sex_category", "race_category", "ethnicity_category",
 ]
 
 
-def build(clif_config: str) -> pl.DataFrame:
-    cfg = read_clif_config(clif_config)
+def build(flair_config: str) -> pl.DataFrame:
+    cfg = read_flair_config(flair_config)
 
     df = build_icu_encounter_cohort(cfg)
 
@@ -121,5 +126,5 @@ def build(clif_config: str) -> pl.DataFrame:
     )
 
     df = assign_split(df, cfg["site"], admission_col="prediction_dttm").pipe(
-        record, "assigned to 75/25 train/test split")
+        record, "Final cohort (75% train / 25% test)")
     return finalize_cohort(df, OUTPUT_COLS, META)

@@ -8,7 +8,7 @@ pandas-to-polars conversion happen in exactly one place.
 Each task script imports the small subset it needs:
 
     from flair_benchmark.cohort.clif import (
-        read_clif_config, base_icu_cohort,
+        read_flair_config, base_icu_cohort,
         load_hospitalization, load_adt, load_patient,
         load_respiratory_support, load_vitals, load_labs,
         load_medication_admin_intermittent,
@@ -27,7 +27,6 @@ Used by: cohort/stitch.py, cohort/encounter.py, cohort/table1.py, every task,
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Optional
 
@@ -65,51 +64,72 @@ def site_slug(site: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", site.strip().lower()).strip("_")
 
 
-def read_clif_config(path: str) -> dict:
-    """Parse a clif_config.json file.
+CONFIG_KEYS = ("site", "data_directory", "filetype", "timezone",
+               "output_directory", "use_snapshot", "snapshot_path")
 
-    Required keys: site, data_directory, filetype, timezone.
-    The snapshot folder (frozen encounter IDs + reference hashes) is not a config
-    key: `flair load-task --snapshot PATH` passes it (docs/101/snapshot.md).
+
+def read_flair_config(path: str) -> dict:
+    """Parse a flair_config.yaml file (create one with `flair init-config`).
+
+    Required keys (all of them, no defaults):
+      site              site name; 'mimic' for MIMIC-IV
+      data_directory    folder holding the CLIF table files
+      filetype          parquet | csv
+      timezone          site IANA timezone, e.g. US/Eastern
+      output_directory  root for <site>_flair_phi/ and <site>_flair_non_phi_for_upload/
+      use_snapshot      yes = reuse the snapshot at snapshot_path (must exist);
+                        no  = create a new one there (stops if one already exists)
+      snapshot_path     snapshot folder (frozen encounter IDs + reference hashes);
+                        may live anywhere at the site, not only inside the project
+    Relative paths are taken relative to the directory the command runs from.
     """
-    with open(path) as f:
-        cfg = json.load(f)
-    if not cfg.get("site"):
-        # Fail loudly: two behaviors key on the exact site string — the
-        # benchmark-window filter is SKIPPED only for site == "mimic"
-        # (de-identified/shifted dates), and the no-dates split regime is
-        # MIMIC-keyed. A defaulted "unknown" site would silently apply the real
-        # date window to MIMIC's shifted dates and empty the whole cohort.
+    import yaml
+
+    if str(path).lower().endswith(".json"):
         raise ValueError(
-            f"clif config {path!r} is missing required key 'site'. Set it to "
-            f"your site name (use 'mimic' for MIMIC-IV — it controls the "
-            f"benchmark-window exemption and the random-split regime).")
+            f"{path!r} is a JSON config. FLAIR now reads a YAML flair_config: "
+            f"run `flair init-config` and copy site/data_directory/filetype/"
+            f"timezone into the generated flair_config.yaml.")
+    with open(path) as f:
+        cfg = yaml.safe_load(f) or {}
+    if not isinstance(cfg, dict):
+        raise ValueError(f"flair config {path!r} must be a YAML mapping of key: value.")
     if "stitch_time_interval_hours" in cfg:
         # Removed key: the gap is fixed so every site stitches the same encounters.
         # Ignoring it silently would let a site believe its value was applied.
         raise ValueError(
-            f"clif config {path!r} sets 'stitch_time_interval_hours', which is no "
+            f"flair config {path!r} sets 'stitch_time_interval_hours', which is no "
             f"longer configurable: stitching is fixed at "
             f"{STITCH_TIME_INTERVAL_HOURS}h (constants.STITCH_TIME_INTERVAL_HOURS). "
             f"Delete the key.")
     if "cache_directory" in cfg:
         raise ValueError(
-            f"clif config {path!r} sets 'cache_directory', which was removed: the "
-            f"encounter IDs now live in a snapshot folder passed with "
-            f"`flair load-task --snapshot PATH`. Delete the key.")
-    if not cfg.get("timezone"):
-        # No default: a silently assumed zone shifts every timestamp at any site
-        # that isn't in it, and the 07:00 daily prediction time with them.
+            f"flair config {path!r} sets 'cache_directory', which was removed: the "
+            f"encounter IDs live in the snapshot folder set by 'snapshot_path'. "
+            f"Delete the key.")
+    missing = [k for k in CONFIG_KEYS if cfg.get(k) is None or cfg.get(k) == ""]
+    if missing:
+        # Fail loudly. 'site' matters most: the benchmark-window filter is SKIPPED
+        # only for site == "mimic" and the split regime is MIMIC-keyed, so a
+        # defaulted site would silently empty a MIMIC cohort. 'timezone' has no
+        # default because an assumed zone shifts every timestamp (and the 07:00
+        # daily prediction time) at any site outside it.
         raise ValueError(
-            f"clif config {path!r} is missing required key 'timezone'. Set it to "
-            f"your site's IANA timezone, e.g. \"US/Eastern\" or \"America/Chicago\".")
-    out = {
-        "site": cfg["site"],
-        "data_directory": cfg["data_directory"],
-        "filetype": cfg["filetype"],
-        "timezone": cfg["timezone"],
+            f"flair config {path!r} is missing required key(s): {', '.join(missing)}. "
+            f"Every key in the `flair init-config` template is required.")
+    if not isinstance(cfg["use_snapshot"], bool):
+        raise ValueError(
+            f"flair config {path!r}: 'use_snapshot' must be yes or no, got "
+            f"{cfg['use_snapshot']!r}.")
+    return {
+        "site": str(cfg["site"]),
+        "data_directory": str(cfg["data_directory"]),
+        "filetype": str(cfg["filetype"]),
+        "timezone": str(cfg["timezone"]),
+        "output_directory": str(cfg["output_directory"]),
+        "use_snapshot": cfg["use_snapshot"],
+        "snapshot_path": str(cfg["snapshot_path"]),
     }
-    return out
 
 
 def pd_to_pl(pdf) -> pl.DataFrame:
@@ -298,7 +318,7 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
     from flair_benchmark.cohort.strobe import record
 
     adt = load_adt(cfg)
-    record(adt, "hospitalizations with ADT records")
+    record(adt, "All hospital admissions")
     icu_hosp_ids = (
         adt.filter(pl.col("location_category").str.to_lowercase() == "icu")
         .select("hospitalization_id")
@@ -311,7 +331,7 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
         hospitalization_ids=icu_hosp_ids,
         columns=["hospitalization_id", "patient_id", "admission_dttm",
                  "discharge_dttm", "age_at_admission", "discharge_category"],
-    ).pipe(record, ">= 1 ICU ADT record")
+    ).pipe(record, "Admitted to an ICU")
 
     patient_ids = hosp.select("patient_id").unique()["patient_id"].to_list()
     patient = load_patient(
@@ -323,17 +343,17 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
 
     cohort = (
         hosp.join(patient, on="patient_id", how="inner")
-        .pipe(record, "linked to a patient record")
+        .pipe(record, "Linked to a patient")
         .filter(pl.col("admission_dttm").is_not_null()
                 & pl.col("discharge_dttm").is_not_null())
-        .pipe(record, "valid admission_dttm and discharge_dttm")
+        .pipe(record, "Admission and discharge times recorded")
         .filter(pl.col("age_at_admission") >= min_age)
-        .pipe(record, f"age_at_admission >= {min_age}")
+        .pipe(record, f"Adults (age ≥ {min_age})")
         .filter(
             ((pl.col("discharge_dttm") - pl.col("admission_dttm")).dt.total_seconds() / 86400.0)
             > min_los_days
         )
-        .pipe(record, f"length of stay > {min_los_days:g} days")
+        .pipe(record, f"Length of stay over {min_los_days:g} days")
         .select([
             "hospitalization_id", "patient_id", "admission_dttm", "discharge_dttm",
             "age_at_admission", "sex_category", "race_category", "ethnicity_category",
@@ -349,7 +369,7 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
         members_of_joins,
     )
     idx = load_or_build_encounter_index(cfg)
-    cohort = attach_join_id(cohort, idx).pipe(record, "stitched into hospitalization_join_id")
+    cohort = attach_join_id(cohort, idx).pipe(record, "Admissions < 6 h apart combined into one stay")
 
     # Benchmark window, before any task logic or the split: drop the WHOLE encounter
     # if any member hospitalization (ICU or not) has a leg outside it.
@@ -362,8 +382,8 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
         )
         kept = in_benchmark_window(attach_join_id(members, idx))
         cohort = cohort.filter(pl.col(JOIN_ID).is_in(kept)).pipe(
-            record, f"admitted and discharged within benchmark window "
-                    f"{BENCHMARK_WINDOW_START} to {BENCHMARK_WINDOW_END}")
+            record, f"Admitted and discharged {BENCHMARK_WINDOW_START} "
+                    f"to {BENCHMARK_WINDOW_END}")
 
     # Keep ADT at ENCOUNTER grain, not cohort grain. Trimming it to the cohort's
     # own hospitalization_ids would drop sibling admissions that belong to the

@@ -64,6 +64,7 @@ from flair_benchmark.report._stats import (
     nne_from_ppv,
     pct,
     r1,
+    suppress,
     suppress_confusion,
 )
 from flair_benchmark.report._sweep import (
@@ -130,8 +131,14 @@ def build_hospitalization_level(preds: pl.DataFrame, meta: dict,
 
     if collapse:
         md["net_benefit_omitted_reason"] = _PEAK_NB_OMITTED
-
-    stay = _collapse(preds, meta) if collapse else preds
+        stay, lead = _collapse(preds, meta)
+        md.update(lead)
+        md["score_rule"] = (
+            f"max(y_prob) per {BLOCK} over predictions made >= "
+            f"{PEAK_MIN_LEAD_HOURS}h before window_end_dttm"
+            if lead["peak_lead_applied"] else md["score_rule"])
+    else:
+        stay = preds
     label = (stay[meta["label_column"]].to_numpy() > 0).astype(int)
     score = stay["y_prob"].to_numpy().astype(float)
     n = len(label)
@@ -171,8 +178,20 @@ def build_hospitalization_level(preds: pl.DataFrame, meta: dict,
     return out
 
 
-def _collapse(preds: pl.DataFrame, meta: dict) -> pl.DataFrame:
+PEAK_MIN_LEAD_HOURS = 24
+
+
+def _collapse(preds: pl.DataFrame, meta: dict) -> tuple[pl.DataFrame, dict]:
     """One row per hospitalization: peak score, ever-positive label.
+
+    LEAD TIME. The peak only counts predictions made at least
+    PEAK_MIN_LEAD_HOURS before the stay's prediction window ends
+    (``window_end_dttm``, an evaluation-only cohort column). Without it a score
+    from the final hours before death / discharge counts as an early warning,
+    and longer stays get more chances to alarm. Stays with no prediction that
+    early are left out and counted in ``n_hospitalizations_without_lead``. When
+    the column is unavailable (no --cohort and not carried in preds) the filter
+    is not applied and ``peak_lead_applied`` says so.
 
     The trailing .sort is load-bearing: polars group_by row order is
     nondeterministic and the seeded bootstrap resamples by row INDEX, so without
@@ -184,7 +203,17 @@ def _collapse(preds: pl.DataFrame, meta: dict) -> pl.DataFrame:
     aggs = [pl.col("y_prob").max().alias("y_prob"),
             (pl.col(label_col).max() > 0).cast(pl.Int8).alias(label_col)]
     aggs += [pl.col(c).first().alias(c) for c in carry]
-    return preds.group_by(BLOCK).agg(aggs).sort(BLOCK)
+    lead = {"peak_min_lead_hours": PEAK_MIN_LEAD_HOURS, "peak_lead_applied": False,
+            "n_hospitalizations_without_lead": None}
+    if {"window_end_dttm", "prediction_dttm"} <= set(preds.columns):
+        n_all = preds[BLOCK].n_unique()
+        preds = preds.filter(
+            pl.col("prediction_dttm")
+            <= pl.col("window_end_dttm") - pl.duration(hours=PEAK_MIN_LEAD_HOURS))
+        n_out = n_all - preds[BLOCK].n_unique()
+        lead.update(peak_lead_applied=True,
+                    n_hospitalizations_without_lead=0 if n_out == 0 else suppress(n_out))
+    return preds.group_by(BLOCK).agg(aggs).sort(BLOCK), lead
 
 
 # ===========================================================================

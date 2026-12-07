@@ -24,7 +24,9 @@ flair build-report preds.parquet \
 ```
 
 Your predictions must carry `window_number` (1, 2, 3 … per stay). If it is not in
-your preds file, pass `--cohort` and FLAIR joins it in. As always, only the `test`
+your preds file, pass `--cohort` and FLAIR joins it in, along with `window_end_dttm`
+(the evaluation-only end of each stay's prediction window, used by the peak-score lead
+rule below). As always, only the `test`
 split is scored.
 
 ---
@@ -48,9 +50,14 @@ on the event, so it is exactly the group a deployed model would score that morni
 The number of landmarks comes from the task's `landmark_horizon` (30 for both
 shipped tasks) — never hardcoded.
 
-**What the hospitalization level is.** Each stay collapses to `max(y_prob)` over all
-its windows, against "did the event ever happen". One alert per hospitalization,
-which is how a real-time alerting model is actually deployed.
+**What the hospitalization level is.** Each stay collapses to `max(y_prob)` over its
+windows, against "did the event ever happen". One alert per hospitalization,
+which is how a real-time alerting model is actually deployed. Only predictions made
+at least **24 h** before the stay's prediction window ends (`window_end_dttm`;
+constant `PEAK_MIN_LEAD_HOURS = 24`) count toward the peak — otherwise a score from
+the final hours before death or discharge would count as an early warning, and longer
+stays would get more chances to alarm. Stays with no prediction that early are left
+out and counted.
 
 **Why there is no decision curve in continuous mode.** Taking the *maximum* risk
 over 20 days is biased upward by construction, so net benefit on that surface reads
@@ -64,7 +71,7 @@ calibration lives in `landmark.json`, where each slice has one row per stay.
 
 ```
 report/
-  landmark.json                 four numbers, over hospitalization time
+  landmark.json                 discrimination + calibration, over hospitalization time
   hospitalization_level.json    everything that depends on the threshold
   viz/                          local PNGs, never uploaded
 ```
@@ -111,7 +118,7 @@ dropped entirely. A landmark whose risk set falls below 10 is suppressed whole.
 
 ---
 
-## 3. `landmark.json` — four numbers over time
+## 3. `landmark.json` — discrimination and calibration over time
 
 Each number is published **pooled** (one headline with a CI) and **per landmark**
 (the curve behind it, with a CI ribbon).
@@ -124,13 +131,18 @@ Each number is published **pooled** (one headline with a CI) and **per landmark*
 | `auprc` (+`_ci`) | ranking under class imbalance | case-weighted — average precision is anchored on the positives |
 | `brier` (+`_ci`) | accuracy of the probabilities themselves | n-weighted, which *is* the pooled mean squared error |
 | `calibration_slope` (+`_ci`) | **1.0 = the probabilities mean what they say** | ONE logistic fit over all landmark rows |
+| `calibration_intercept` (+`_ci`) | calibration-in-the-large: **0.0 = right on average**; > 0 the model under-predicts, < 0 it over-predicts | ONE logistic fit of the label on logit(p) over all landmark rows, slope fixed at 1 |
+| `mean_predicted` (+`_ci`) | mean predicted risk | over all landmark rows |
+| `observed_rate` (+`_ci`) | observed event rate — compare with `mean_predicted` | over all landmark rows |
 
 **Why the weights differ.** Each is chosen for what the metric is made of. A
 landmark with no events contributes zero comparable pairs and so drops out of the
 AUROC pool automatically, which is the correct behaviour rather than a special case.
 
 **Why the slope is one fit, not an average.** Averaging regression coefficients is a
-different estimator, and a single degenerate landmark would poison the mean.
+different estimator, and a single degenerate landmark would poison the mean. The
+intercept, `mean_predicted` and `observed_rate` pool the same way (all landmark rows
+at once). Every CI comes from the one shared stay-level bootstrap.
 
 ### 3.2 `by_landmark`
 
@@ -141,7 +153,7 @@ One entry per landmark, `1 … landmark_horizon`:
 | `hospitalization_time` | the day (or hour) — 1-based |
 | `n` | stays still at risk. This is a genuine KM "No. at risk" and falls over time |
 | `prevalence` | event rate in that slice |
-| `auroc`, `auprc`, `brier`, `calibration_slope` (each +`_ci`) | that slice's four numbers |
+| `auroc`, `auprc`, `brier`, `calibration_slope`, `calibration_intercept`, `mean_predicted`, `observed_rate` (each +`_ci`) | that slice's numbers |
 
 Two kinds of stub replace a scored entry:
 
@@ -155,13 +167,18 @@ plotted them. The decision belongs in the other file.
 
 ---
 
-## 4. `hospitalization_level.json` — what happens at a cutoff?
+## 4. `hospitalization_level.json` — what happens at a threshold?
 
-Identical in structure to [episodic mode's](episodic.md#4-hospitalization_leveljson--what-happens-at-a-cutoff),
-with two differences:
+Identical in structure to [episodic mode's](episodic.md#4-hospitalization_leveljson--what-happens-at-a-threshold),
+with these differences:
 
 - `metadata.surface` is `"peak"` and `metadata.score_rule` is
-  `"max(y_prob) per hospitalization_join_id"`.
+  `"max(y_prob) per hospitalization_join_id over predictions made >= 24h before window_end_dttm"`
+  (plain `"max(y_prob) per hospitalization_join_id"` when `window_end_dttm` is not available).
+- `metadata.peak_min_lead_hours` (`24`), `metadata.peak_lead_applied` (whether the lead
+  rule ran — it needs `window_end_dttm` from the preds or `--cohort`) and
+  `metadata.n_hospitalizations_without_lead` (stays left out because none of their
+  predictions came at least 24 h before the window end; small-cell suppressed).
 - The rows carry **no** `net_benefit`, `net_benefit_ci` or
   `net_benefit_treat_all`; `metadata.net_benefit_omitted_reason` explains why.
 
@@ -198,10 +215,10 @@ no auto-rendered figure in this mode.
 | the question | where to look |
 |---|---|
 | "How well does it rank, overall?" | `landmark.json` → `pooled.auroc` (the dynamic AUC) |
-| "Are the probabilities honest?" | `landmark.json` → `pooled.calibration_slope` (want 1.0), `pooled.brier` |
+| "Are the probabilities honest?" | `landmark.json` → `pooled.calibration_slope` (want 1.0), `pooled.calibration_intercept` (want 0.0; compare `mean_predicted` with `observed_rate`), `pooled.brier` |
 | "Does it get worse deeper into the stay?" | `landmark.json` → `by_landmark[].auroc` across time |
-| "What happens at our cutoff?" | `hospitalization_level.json` → the `is_clinical` row |
+| "What happens at our threshold?" | `hospitalization_level.json` → the `is_clinical` row |
 | "How many alerts per real case?" | that row → `nne` |
 | "How many stays would we alarm on?" | that row → `flag_rate` |
-| "Where would the data put the cutoff?" | `selected_thresholds` → the entry with `rule == "youden_j"` → `threshold` (and mind `in_sample`) |
+| "Where would the data put the threshold?" | `selected_thresholds` → the entry with `rule == "youden_j"` → `threshold` (and mind `in_sample`) |
 | "Does it treat groups equally?" | `fairness.subgroups` (ranking) + `fairness.parity` (flag rates) |

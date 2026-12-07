@@ -15,7 +15,7 @@ The decision this supports:
   different task (icu_daily_ltach).
 
 Threshold — why 0.10:
-  The threshold is not a cutoff, it is the exchange rate between the two harms.
+  The threshold is not a boundary, it is the exchange rate between the two harms.
   You are indifferent when
 
       t / (1-t) = harm(one unnecessary continued intubation)
@@ -47,19 +47,22 @@ LIMITATION — the counterfactual is unobserved:
   selective extubation beat extubating everyone, under that assumption", never as
   an estimate of realized benefit.
 
-  Features are cut at prediction_dttm, a fixed lead BEFORE the extubation, for
+  Features stop at prediction_dttm, a fixed lead BEFORE the extubation, for
   the same reason — see PREDICTION_LEAD_MINUTES below.
 
 Row shape: one row per stitched encounter (hospitalization_join_id) with a
-confirmed first extubation. Ventilation episodes are detected across the whole
+confirmed first extubation. ONLY the first extubation is modelled: an encounter
+whose first IMV episode is shorter than MIN_IMV_HOURS, or ends in a
+tracheostomy, is excluded rather than moved on to its next episode. Ventilation episodes are detected across the whole
 encounter, so a reintubation in a later member hospitalization counts.
 Prediction time = first_extubation_dttm - PREDICTION_LEAD_MINUTES.
 
 Two distinct timestamps, do not conflate them:
   extubation_dttm  the clinical event; the label window is measured from here,
                    so "failure within 24h" keeps its usual meaning.
-  prediction_dttm  when the model is asked, 5 min earlier; the feature cutoff
-                   equals it. This is the decision timestamp — the tube has not
+  prediction_dttm  when the model is asked, 5 min earlier. It is also the data
+                   boundary: data at or before it may be used, nothing after
+                   it may be read. This is the decision timestamp — the tube has not
                    been pulled yet, which is the whole point of the task.
 
 Episode detection uses the consensus-window state machine in
@@ -86,15 +89,15 @@ Pipeline:
  10. drop ambiguous censoring (discharged alive < 24h post-extubation,
      no death, no reintubation)
  11. assign_split()
- 12. feature_cutoff_dttm = prediction_dttm (inclusive; the 5-min lead is what
-     keeps the extubation itself out, so no extra strictness is needed)
+     prediction_dttm is the inclusive data boundary; the 5-min lead is what keeps
+     the extubation row itself out, so no extra strictness is needed.
 """
 
 from __future__ import annotations
 
 import polars as pl
 
-from flair_benchmark.cohort.clif import base_icu_cohort, load_respiratory_support, read_clif_config
+from flair_benchmark.cohort.clif import base_icu_cohort, load_respiratory_support, read_flair_config
 from flair_benchmark.cohort.encounter import as_encounter_keyed, encounter_attributes
 from flair_benchmark.cohort.events import detect_imv_episodes
 from flair_benchmark.cohort.stitch import (
@@ -174,14 +177,13 @@ OUTPUT_COLS = [
     # Carried so the lead is auditable from the cohort alone: the label window
     # runs from this timestamp, prediction_dttm sits 5 min before it.
     "extubation_dttm",
-    "feature_cutoff_dttm",
     META["label_column"], "split",
     "age_at_admission", "sex_category", "race_category", "ethnicity_category",
 ]
 
 
-def build(clif_config: str) -> pl.DataFrame:
-    cfg = read_clif_config(clif_config)
+def build(flair_config: str) -> pl.DataFrame:
+    cfg = read_flair_config(flair_config)
     cohort, _adt = base_icu_cohort(cfg)
     idx = load_or_build_encounter_index(cfg)
 
@@ -199,21 +201,22 @@ def build(clif_config: str) -> pl.DataFrame:
     # "hospitalization_id" slot until the final join to encounter_attributes.
     resp = as_encounter_keyed(resp, idx)
     episodes = detect_imv_episodes(resp)
-    record(episodes, ">= 1 confirmed IMV episode", encounter_keyed=True)
+    record(episodes, "Received invasive mechanical ventilation", encounter_keyed=True)
 
     first_ext = (
         episodes
         .filter(~pl.col("is_pre_existing_trach"))
         .filter(pl.col("episode_index") == 1)
-        .pipe(record, "first IMV episode, no pre-existing tracheostomy",
+        .pipe(record, "No tracheostomy before first ventilation",
               encounter_keyed=True)
         .filter(pl.col("episode_end_dttm").is_not_null())
-        .pipe(record, "first IMV episode closed (non-null end)", encounter_keyed=True)
+        .pipe(record, "Extubated (did not die or leave on the ventilator)",
+              encounter_keyed=True)
         .filter(
             (pl.col("episode_end_dttm") - pl.col("episode_start_dttm"))
             >= pl.duration(hours=MIN_IMV_HOURS)
         )
-        .pipe(record, f"first IMV episode >= {MIN_IMV_HOURS}h", encounter_keyed=True)
+        .pipe(record, f"Ventilated ≥ {MIN_IMV_HOURS} hours", encounter_keyed=True)
         .select([
             "hospitalization_id",
             pl.col("episode_start_dttm").alias("first_intubation_dttm"),
@@ -222,7 +225,8 @@ def build(clif_config: str) -> pl.DataFrame:
     )
 
     first_ext = _drop_trach_closed(first_ext, resp).pipe(
-        record, "not closed by tracheostomy", encounter_keyed=True)
+        record, "First ventilation ended in extubation (not a tracheostomy)",
+        encounter_keyed=True)
 
     # The decision timestamp, PREDICTION_LEAD_MINUTES before the tube comes out.
     # MIN_IMV_HOURS (6h) guarantees it still falls inside the ventilation episode.
@@ -246,7 +250,6 @@ def build(clif_config: str) -> pl.DataFrame:
         .rename({"hospitalization_id": "hospitalization_join_id"})
         .join(encounter_attributes(cfg, cohort),
               on="hospitalization_join_id", how="inner")
-        .pipe(record, "linked to hospitalization_join_id attributes")
     )
 
     # The label window is anchored at the EXTUBATION, not at prediction_dttm.
@@ -279,31 +282,26 @@ def build(clif_config: str) -> pl.DataFrame:
         .alias(META["label_column"])
     )
 
+    # Palliative extubation: died within 24h without reintubation.
+    df = df.filter(pl.col("_reintub") | ~pl.col("_died")).pipe(
+        record, "Not a comfort-care extubation (no death within 24 h)")
+    # Ambiguous censoring: left the hospital alive < 24h after extubation.
     df = df.filter(
         pl.col("_reintub")
-        | (
-            ~pl.col("_died")
-            & (pl.col("_obs_end") >= pl.col("extubation_dttm")
-               + pl.duration(hours=HORIZON_HOURS))
-        )
-    ).pipe(record, "no palliative extubation or ambiguous censoring within 24h")
+        | (pl.col("_obs_end") >= pl.col("extubation_dttm")
+           + pl.duration(hours=HORIZON_HOURS))
+    ).pipe(record, "In hospital ≥ 24 h after extubation (outcome observable)")
 
     df = assign_split(df, cfg["site"], admission_col="prediction_dttm").pipe(
-        record, "assigned to 75/25 train/test split")
+        record, "Final cohort (75% train / 25% test)")
 
-    # Feature cutoff = prediction_dttm, i.e. PREDICTION_LEAD_MINUTES before the
-    # extubation. The lead IS the leakage guard: episode_end_dttm is the first
-    # non-IMV respiratory_support row (cohort.events.detect_imv_episodes), the row
-    # that ANNOUNCES the extubation, and anyone pulling respiratory_support
-    # (device_category / mode_category / fio2_set / peep_set) via clifpy's
-    # create_wide_dataset or otherwise gets no automatic guard. Cutting 5 min back
-    # puts that row on the far side, so an inclusive comparison
-    # (`time <= feature_cutoff_dttm`) is correct and no per-task strictness is
-    # needed. Stamped explicitly rather than left to the _finalize.py default
-    # because OUTPUT_COLS names the column.
-    df = df.with_columns(
-        pl.col("prediction_dttm").alias("feature_cutoff_dttm")
-    )
+    # prediction_dttm sits PREDICTION_LEAD_MINUTES before the extubation and is
+    # the data boundary. The lead IS the leakage guard: episode_end_dttm is the
+    # first non-IMV respiratory_support row (cohort.events.detect_imv_episodes),
+    # the row that ANNOUNCES the extubation, and anyone pulling
+    # respiratory_support via clifpy's create_wide_dataset or otherwise gets no
+    # automatic guard. Moving prediction_dttm 5 min back puts that row on the far
+    # side, so an inclusive comparison (`time <= prediction_dttm`) is correct.
     return finalize_cohort(df, OUTPUT_COLS, META)
 
 

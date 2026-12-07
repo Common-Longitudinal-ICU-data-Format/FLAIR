@@ -12,7 +12,7 @@ extractors in extractors.py are the only consumer of both.
 
 feature_config.yaml shape::
 
-    clif_config: clif_config_mimic.json     # path to existing JSON clif config
+    flair_config: flair_config.yaml         # path to the site flair_config.yaml
     output_directory: ./output/features     # optional default out dir
 
     meds_stream:                            # lightweight ELF pull (no conversion)
@@ -35,7 +35,7 @@ from pathlib import Path
 import polars as pl
 import yaml
 
-from flair_benchmark.cohort.clif import read_clif_config
+from flair_benchmark.cohort.clif import read_flair_config
 
 # CLIF 2.1 tables FLAIR v1 supports.
 V1_TABLES = {
@@ -60,20 +60,20 @@ _CATEGORY_COLUMN = {
 def load_feature_config(path: str) -> tuple[dict, dict]:
     """Load feature_config.yaml; return (feature_cfg, clif_cfg).
 
-    The `clif_config` path is resolved relative to the feature-config file's own
+    The `flair_config` path is resolved relative to the feature-config file's own
     directory when it is not absolute, so a config pair can be moved together.
     """
     fpath = Path(path)
     with open(fpath) as f:
         feature_cfg = yaml.safe_load(f) or {}
 
-    clif_ref = feature_cfg.get("clif_config")
+    clif_ref = feature_cfg.get("flair_config")
     if not clif_ref:
-        raise ValueError(f"{path}: missing required key 'clif_config'")
+        raise ValueError(f"{path}: missing required key 'flair_config'")
     clif_path = Path(clif_ref)
     if not clif_path.is_absolute():
         clif_path = (fpath.parent / clif_path).resolve()
-    clif_cfg = read_clif_config(str(clif_path))
+    clif_cfg = read_flair_config(str(clif_path))
 
     _validate(feature_cfg)
     return feature_cfg, clif_cfg

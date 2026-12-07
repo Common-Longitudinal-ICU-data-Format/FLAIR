@@ -20,9 +20,10 @@ external-validity read of the test set depends on. See `assign_split` for why th
 grain is the encounter and not the patient.
 
 The index is built ONCE (gap fixed at constants.STITCH_TIME_INTERVAL_HOURS) and
-frozen in the site's SNAPSHOT folder (`snapshot_dir`), so the same stitched
-mapping is reused by every task, feature and metadata run — and by every later
-run that passes `--snapshot` (see docs/101/snapshot.md).
+frozen in the site's SNAPSHOT folder (`snapshot_dir`, the config's
+snapshot_path), so the same stitched mapping is reused by every task, feature and
+metadata run — and by every later run with `use_snapshot: yes`
+(see docs/101/snapshot.md).
 
 Depends on: cohort/clif.py (loaders), clifpy.
 Used by: every task, features/_scope.py, cohort/table1.py, cohort/encounter.py.
@@ -61,9 +62,10 @@ def snapshot_name(site: str) -> str:
     return f"{site_slug(site)}_flair_v{__version__}"
 
 
-# ponytail: module-global, one CLI run per process (same as cohort/strobe.py); the
-# CLI sets it so it reaches the index loader inside every task build(clif_config)
-# without threading a path through every signature.
+# Module-global, one CLI run per process (same as cohort/strobe.py); the CLI sets
+# it (open_snapshot) so it reaches the index loader inside every task
+# build(flair_config) without threading a path through every signature. When it
+# is unset, snapshot_dir falls back to the config's snapshot_path.
 _SNAPSHOT: Optional[Path] = None
 _FROZEN = False
 
@@ -71,7 +73,7 @@ _FROZEN = False
 def use_snapshot(path: Optional[str | Path], *, frozen: bool = False) -> None:
     """Point this process at a snapshot folder (None resets to the default).
 
-    frozen=True is a `--snapshot` run: the encounter index must already be in the
+    frozen=True is a `use_snapshot: yes` run: the encounter index must already be in the
     folder, so the run reuses the stored IDs and never silently re-stitches.
     """
     global _SNAPSHOT, _FROZEN
@@ -81,11 +83,49 @@ def use_snapshot(path: Optional[str | Path], *, frozen: bool = False) -> None:
 
 
 def snapshot_dir(cfg: dict) -> Path:
-    """The snapshot folder: the one set by `use_snapshot`, else output/<snapshot_name>.
+    """The snapshot folder: the one set by `use_snapshot`, else the config's
+    ``snapshot_path``, else output/<snapshot_name>.
 
     FLAIR never writes into the CLIF data directory, which may be shared or read-only.
     """
-    return _SNAPSHOT if _SNAPSHOT is not None else Path("output") / snapshot_name(cfg["site"])
+    if _SNAPSHOT is not None:
+        return _SNAPSHOT
+    if cfg.get("snapshot_path"):
+        return Path(cfg["snapshot_path"])
+    return Path("output") / snapshot_name(cfg["site"])
+
+
+class SnapshotError(RuntimeError):
+    """The config's use_snapshot / snapshot_path do not match what is on disk."""
+
+
+def open_snapshot(cfg: dict) -> Path:
+    """Apply the config's snapshot rule and point this process at the folder.
+
+      use_snapshot: yes  snapshot_path must already hold encounter_index.parquet;
+                         the run reuses the frozen IDs and never re-stitches.
+      use_snapshot: no   snapshot_path must NOT already hold a snapshot; a new
+                         one is created there by the first cohort build.
+
+    Nothing is ever deleted: an existing snapshot under `no` stops the run so
+    the site either switches to `yes` or picks another path.
+    """
+    snap = Path(cfg["snapshot_path"])
+    index = snap / "encounter_index.parquet"
+    if cfg["use_snapshot"]:
+        if not index.exists():
+            raise SnapshotError(
+                f"use_snapshot is yes but {snap} has no encounter_index.parquet. "
+                f"Point snapshot_path at the snapshot an earlier run created, or set "
+                f"use_snapshot: no to create a new one.")
+        use_snapshot(snap, frozen=True)
+    else:
+        if index.exists() or (snap / "hashes.json").exists():
+            raise SnapshotError(
+                f"Snapshot exists at {snap}. Set use_snapshot: yes to reuse it, or "
+                f"change snapshot_path. FLAIR does not delete snapshots.")
+        use_snapshot(snap)
+    return snap
 
 
 def _index_path(cfg: dict) -> Path:
@@ -163,8 +203,8 @@ def load_or_build_encounter_index(cfg: dict) -> pl.DataFrame:
     """Read the snapshot's encounter index, building (and saving) it on first use.
 
     The first cohort build of a snapshot writes the parquet; every later call and
-    every `--snapshot` run reads it, so the IDs stay frozen even if the CLIF files
-    are copied, touched or re-ETL'd. In a frozen (`--snapshot`) run a missing index
+    every `use_snapshot: yes` run reads it, so the IDs stay frozen even if the CLIF files
+    are copied, touched or re-ETL'd. In a frozen (`use_snapshot: yes`) run a missing index
     is an error rather than a fresh stitch.
     """
     path = _index_path(cfg)
@@ -179,8 +219,8 @@ def load_or_build_encounter_index(cfg: dict) -> pl.DataFrame:
 
     if _FROZEN:
         raise FileNotFoundError(
-            f"snapshot {path.parent} has no encounter_index.parquet; pass the folder a "
-            f"previous `flair load-task` created, or omit --snapshot to regenerate.")
+            f"snapshot {path.parent} has no encounter_index.parquet; set snapshot_path "
+            f"to the folder a previous `flair load-task` created, or use_snapshot: no.")
     idx = build_encounter_index(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
     idx.write_parquet(path)
@@ -246,7 +286,7 @@ def members_of_joins(idx: pl.DataFrame, join_ids: list[str]) -> list[str]:
 # ===========================================================================
 
 
-def _split_cutoff(n: int, train_ratio: float) -> int:
+def _split_boundary(n: int, train_ratio: float) -> int:
     """Index of the first test group: how many of `n` ordered groups go to train.
 
     Clamped to [1, n-1] so both arms are non-empty whenever that is possible at
@@ -316,9 +356,9 @@ def _random_split_by_group(cohort: pl.DataFrame, train_ratio: float) -> pl.DataF
         .sort(["_h", JOIN_ID])
         .with_row_index("_gi")
     )
-    cutoff = _split_cutoff(groups.height, train_ratio)
+    boundary = _split_boundary(groups.height, train_ratio)
     groups = groups.with_columns(
-        pl.when(pl.col("_gi") < cutoff).then(pl.lit("train"))
+        pl.when(pl.col("_gi") < boundary).then(pl.lit("train"))
         .otherwise(pl.lit("test"))
         .alias("split")
     ).select([JOIN_ID, "split"])
@@ -339,9 +379,9 @@ def _ratio_split_by_group(cohort: pl.DataFrame, order_col: str,
         .sort(["_g_order", JOIN_ID])
         .with_row_index("_gi")
     )
-    cutoff = _split_cutoff(groups.height, train_ratio)
+    boundary = _split_boundary(groups.height, train_ratio)
     groups = groups.with_columns(
-        pl.when(pl.col("_gi") < cutoff).then(pl.lit("train"))
+        pl.when(pl.col("_gi") < boundary).then(pl.lit("train"))
         .otherwise(pl.lit("test"))
         .alias("split")
     ).select([JOIN_ID, "split"])

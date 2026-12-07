@@ -333,7 +333,10 @@ def test_landmark_carries_no_curves(payload):
 def test_landmark_entry_has_exactly_the_documented_keys(payload):
     expect = {"hospitalization_time", "n", "prevalence",
               "auroc", "auroc_ci", "auprc", "auprc_ci",
-              "brier", "brier_ci", "calibration_slope", "calibration_slope_ci"}
+              "brier", "brier_ci", "calibration_slope", "calibration_slope_ci",
+              "calibration_intercept", "calibration_intercept_ci",
+              "mean_predicted", "mean_predicted_ci",
+              "observed_rate", "observed_rate_ci"}
     for e in scored(payload):
         assert set(e) == expect, f"key drift: {set(e) ^ expect}"
 
@@ -362,3 +365,19 @@ def test_row_order_does_not_change_any_number(preds):
 
 def test_repeated_builds_are_identical(preds):
     assert build_landmark(preds, META) == build_landmark(preds, META)
+
+
+def test_calibration_intercept_is_zero_when_mean_risk_matches_the_rate():
+    """Calibration-in-the-large: slope fixed at 1, so the intercept only moves
+    with the overall level. Outcomes drawn from p itself give ~0; inflating every
+    probability (over-prediction) gives a negative intercept."""
+    import numpy as np
+
+    from flair_benchmark.report.landmark import calibration_intercept
+
+    rng = np.random.default_rng(0)
+    p = rng.uniform(0.05, 0.6, 20000)
+    y = (rng.uniform(size=p.size) < p).astype(int)
+    assert abs(calibration_intercept(y, p)) < 0.05
+    assert calibration_intercept(y, np.clip(p * 1.5, 0, 0.99)) < -0.2
+    assert calibration_intercept(np.zeros(10, int), np.full(10, 0.2)) is None

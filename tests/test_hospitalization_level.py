@@ -119,6 +119,45 @@ def test_peak_collapse_takes_max_score_and_ever_positive_label():
     assert r["fp"] == int(((peak >= t) & (ever == 0)).sum())
 
 
+def test_peak_lead_drops_predictions_inside_the_last_24h():
+    """The peak only counts predictions made >= PEAK_MIN_LEAD_HOURS before the
+    window end. A huge score in the final hours must not set the peak, and a
+    stay with no early-enough prediction is left out and counted."""
+    from datetime import datetime, timedelta
+
+    from flair_benchmark.report.hospitalization_level import PEAK_MIN_LEAD_HOURS
+
+    t0 = datetime(2020, 1, 1, 7)
+    rows = []
+    rng = np.random.default_rng(1)
+    for i in range(60):
+        end = t0 + timedelta(days=3)
+        for d in range(3):                       # 07:00 on days 0, 1, 2
+            late = d == 2                        # 23h before the window end: excluded
+            rows.append({"hospitalization_join_id": f"e{i}", "prediction_id": f"e{i}-{d}",
+                         "prediction_dttm": t0 + timedelta(days=d) + timedelta(hours=1 if late else 0),
+                         "window_end_dttm": end, "y": i % 3 == 0,
+                         "y_prob": 0.99 if late else float(rng.uniform(0, 0.4))})
+    # a stay whose only prediction is inside the last 24h
+    rows.append({"hospitalization_join_id": "short", "prediction_id": "short-1",
+                 "prediction_dttm": t0, "window_end_dttm": t0 + timedelta(hours=10),
+                 "y": True, "y_prob": 0.9})
+    df = pl.DataFrame(rows).with_columns(pl.col("y").cast(pl.Int8))
+    payload = build_hospitalization_level(df, META, collapse=True)
+    md = payload["metadata"]
+    assert md["peak_lead_applied"] is True
+    assert md["peak_min_lead_hours"] == PEAK_MIN_LEAD_HOURS == 24
+    assert payload["n_hospitalizations"] == 60                # "short" left out
+    assert md["n_hospitalizations_without_lead"] == "<10"     # 1 stay, suppressed
+    # no stay reaches 0.99: every late score was excluded
+    assert row_at(payload, 0.5)["tp"] in (0, "<10")
+
+
+def test_peak_without_window_end_is_flagged_not_filtered():
+    payload = build_hospitalization_level(make_continuous(), META, collapse=True)
+    assert payload["metadata"]["peak_lead_applied"] is False
+
+
 def test_episodic_mode_does_not_collapse():
     df = make_episodic(n=120)
     payload = build_hospitalization_level(df, META, collapse=False)

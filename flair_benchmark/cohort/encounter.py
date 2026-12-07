@@ -53,7 +53,7 @@ GRID_STEP = "24h"
 # Columns every consumer (Task 1 / Task 2) needs out of the grid.
 GRID_COLS = [
     "hospitalization_join_id", "hospitalization_id", "patient_id",
-    "prediction_dttm", "discharge_category",
+    "prediction_dttm", "window_end_dttm", "discharge_category",
     "age_at_admission", "sex_category", "race_category", "ethnicity_category",
 ]
 
@@ -238,7 +238,7 @@ def build_icu_encounter_cohort(cfg: dict) -> pl.DataFrame:
     enc = encounter_attributes(cfg, cohort).drop("hospitalization_id")
     timing = _encounter_timing(adt)
     enc = enc.join(timing, on="hospitalization_join_id", how="inner").pipe(
-        record, "first ICU stay defined")
+        record, "First ICU stay identified")
 
     enc = enc.with_columns([
         (
@@ -246,7 +246,7 @@ def build_icu_encounter_cohort(cfg: dict) -> pl.DataFrame:
             + pl.duration(days=1, hours=PRED_HOUR)
         ).alias("pred_start"),
         pred_stop_expr().alias("pred_stop"),
-    ])
+    ]).with_columns(pl.col("pred_stop").alias("window_end_dttm"))
 
     grid = (
         enc.with_columns(
@@ -259,7 +259,7 @@ def build_icu_encounter_cohort(cfg: dict) -> pl.DataFrame:
         )
         .explode("prediction_dttm")
         .filter(pl.col("prediction_dttm").is_not_null())
-        .pipe(record, "first ICU stay contains >= one 07:00 grid point")
+        .pipe(record, f"In ICU at {PRED_HOUR:02d}:00 on ≥ 1 day (first daily prediction)")
     )
 
     return grid.select(GRID_COLS)

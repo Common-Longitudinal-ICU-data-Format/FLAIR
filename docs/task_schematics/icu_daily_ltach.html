@@ -104,7 +104,7 @@ flowchart TD
   grid["daily 07:00 grid<br/>d ∈ [pred_start, pred_stop), step = 24h"]
   label["broadcast label_ltach<br/>y=1 iff disp matches ltach|long.?term<br/>(Expired / Home / null / Still Admitted ⇒ 0)"]
   split["train/test split<br/>(temporal; random 75/25 for site=mimic)"]
-  out(["output parquet<br/>(label_ltach, window_number,<br/>prediction_id, feature_cutoff_dttm, split)"])
+  out(["output parquet<br/>(label_ltach, window_number,<br/>prediction_id, prediction_dttm, split,<br/>window_end_dttm (evaluation only))"])
   xicu["EXCLUDE: no ICU ADT"]
   xshort["EXCLUDE: stay ends before<br/>first 07:00 grid point"]
   raw --> cohort --> icu --> timing --> ps --> pp --> grid --> label --> split --> out
@@ -147,9 +147,9 @@ flowchart TD
     LTACH transfer is a planned, resource-intensive disposition decision
     <a class="cite" href="references.html#ref-kahn2010ltach">[Kahn&nbsp;2010]</a>.
     The task's clinical action (<code>META["clinical_action"]</code>) is to
-    <strong>perform early tracheostomy</strong>: a morning prediction of an
-    LTACH-bound trajectory flags patients for whom an early tracheostomy decision is
-    on the table.
+    <strong>early rehabilitation and care-transition planning</strong>: a morning
+    prediction of an LTACH-bound trajectory flags patients for whom rehabilitation and
+    discharge-destination planning should start early.
   </p>
 
   <h4>Why an unconditional cohort</h4>

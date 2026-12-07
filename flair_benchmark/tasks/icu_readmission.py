@@ -2,37 +2,38 @@
 Unplanned ICU Readmission (binary, one-per-stay).
 
 Clinical question:
-  At the end of a patient's first ICU stay, will this patient be
-  readmitted to the ICU later in the SAME hospitalization through an
-  UNPLANNED path (i.e. not a trip through an allowed location and back)?
+  At the end of a patient's first ICU stay, will this patient have an UNPLANNED
+  ICU readmission later in the SAME stitched encounter?
 
-Definition:
-  Working only from the CLIF ADT location history, ICU stays are collapsed
-  to coarse locations. A return must contain an intervening Ward location to
-  count as an unplanned readmission. Returns through Other without a Ward do not
-  set the label, but they do not change the first ICU stay or prediction time.
-  Procedural, Radiology, and Dialysis gaps retain the standard merge behavior.
-  See flair_benchmark/cohort/events.py for the merge/sandwich algorithm.
+Definition (unplanned ICU readmission):
+  Working only from the CLIF ADT location history, locations are collapsed to
+  coarse buckets (cohort/events.py). ICU -> Procedural/Radiology/Dialysis -> ICU
+  trips are merged into one ICU stay. The first merged ICU group is the index
+  stay, and prediction_dttm is its end. The label is 1 when, after the index
+  stay, the patient reaches a Ward and later returns to an ICU — any other ADT
+  locations may sit between the Ward and that ICU.
 
-Cohort exclusions (faithful port of the original task7 logic):
-  1. No ICU data (no first ICU stay) — dropped by the inner join.
-  2. Death during the first ICU stay (death_dttm in [start, end]).
-  3. Direct ICU discharge (last location is ICU; no opportunity to readmit).
-  4. Short first ICU stay (< MIN_ICU_STAY_HOURS).
-  5. Intermediate ER (ER appears after the first location; complicates the
-     planned/unplanned distinction).
+Cohort exclusions (each recorded as a STROBE step):
+  1. No ICU stay — dropped by the inner join.
+  2. Death during the index ICU stay.
+  3. No ADT data after the index ICU stay (discharged or no data after the
+     index ICU discharge).
+  4. Short index ICU stay (< MIN_ICU_STAY_HOURS).
+  5. Planned ICU return: the next ICU stay comes before any Ward
+     (ICU -> stepdown/ER/other non-Ward -> ICU).
+  6. In-hospital death after the index ICU stay without a readmission before it.
 
 Row shape (one-per-stay):
-  Exactly one row per surviving hospitalization. The prediction is anchored
-  at the end of the first ICU stay; all data up to prediction_dttm may be
-  used.
+  Exactly one row per surviving stitched encounter. prediction_dttm is the
+  prediction time and the data boundary: data at or before it may be used,
+  nothing after it may be read.
 
 Pipeline:
   1. base_icu_cohort()             — adult ICU cohort + ADT (see cohort/clif.py)
-  2. compute_readmission_timing()  — first ICU stay + 2nd-ICU / flags
-  3. apply the five exclusions
+  2. compute_readmission_timing()  — index ICU stay, readmission, flags
+  3. apply the six exclusions
   4. label = 1 iff second_icu_start_time is not null
-  5. prediction_dttm = first_icu_end_time (the no-data-after cutoff)
+  5. prediction_dttm = first_icu_end_time
   6. assign_split() keyed on prediction_dttm
 """
 
@@ -40,7 +41,7 @@ from __future__ import annotations
 
 import polars as pl
 
-from flair_benchmark.cohort.clif import base_icu_cohort, read_clif_config
+from flair_benchmark.cohort.clif import base_icu_cohort, read_flair_config
 from flair_benchmark.cohort.encounter import as_encounter_keyed, encounter_attributes
 from flair_benchmark.cohort.events import compute_readmission_timing
 from flair_benchmark.cohort.stitch import assign_split
@@ -68,12 +69,13 @@ META = {
     "input_window_hours": None,
     "prediction_window": None,
     "cohort_description": (
-        "Adults (age >= 18) with a first ICU stay, predicted at first-ICU "
-        "discharge. An ICU return must contain an intervening Ward location; returns "
-        "through Other without a Ward do not set the readmission label. "
-        "Excludes death during the first "
-        "ICU stay, direct ICU discharge, first ICU stay < 24h, and intermediate "
-        "ER visits."
+        "Adults (age >= 18) with a first ICU stay, predicted at the end of the "
+        "first ICU stay. Unplanned ICU readmission = a later ICU stay with at "
+        "least one Ward location in between. ICU->procedure/radiology/dialysis->ICU "
+        "trips are merged into one stay. Excludes death during the first ICU stay, "
+        "no ADT data after the first ICU stay, first ICU stay < 24h, planned ICU "
+        "returns (ICU->non-ward->ICU), and in-hospital death after the first ICU "
+        "stay without a readmission."
     ),
     "inclusion_criteria": [
         "age_at_admission >= 18",
@@ -84,9 +86,10 @@ META = {
     "exclusion_criteria": [
         "no ICU ADT record",
         "death during the first ICU stay",
-        "direct ICU discharge (last location is ICU)",
+        "no ADT data after the first ICU stay (discharged from the first ICU stay)",
         "first ICU stay < 24 hours",
-        "intermediate ER visit (ER after the first location)",
+        "planned ICU return (next ICU stay before any Ward)",
+        "in-hospital death after the first ICU stay without a prior readmission",
     ],
     "evaluation_metrics": ["auroc", "auprc", "accuracy", "precision", "recall",
                            "f1", "specificity", "npv"],
@@ -99,8 +102,8 @@ OUTPUT_COLS = [
 ]
 
 
-def build(clif_config: str) -> pl.DataFrame:
-    cfg = read_clif_config(clif_config)
+def build(flair_config: str) -> pl.DataFrame:
+    cfg = read_flair_config(flair_config)
     cohort, adt = base_icu_cohort(cfg)
 
     # Encounter grain: run the readmission timing across the WHOLE stitched
@@ -111,34 +114,45 @@ def build(clif_config: str) -> pl.DataFrame:
         .rename({"hospitalization_id": "hospitalization_join_id"})
     )
 
-    # Exclusion 1: no ICU data (inner join drops encounters with no first ICU
-    # stay). encounter_attributes supplies patient-level death + final discharge.
+    # Exclusion 1: no ICU stay (inner join drops encounters without one).
+    # encounter_attributes supplies patient-level death + final discharge.
     cohort = encounter_attributes(cfg, cohort).join(
         timing, on="hospitalization_join_id", how="inner"
-    ).pipe(record, "first ICU stay (ICU→OR/CT/dialysis→ICU merged)")
+    ).pipe(record, "First ICU stay (procedure/radiology/dialysis trips merged)")
 
-    # Exclusion 2: death during the first ICU stay.
+    died = pl.col("death_dttm").is_not_null()
+
+    # Exclusion 2: death during the index ICU stay.
     cohort = cohort.filter(
-        ~(
-            pl.col("death_dttm").is_not_null()
-            & (pl.col("death_dttm") >= pl.col("first_icu_start_time"))
-            & (pl.col("death_dttm") <= pl.col("first_icu_end_time"))
-        )
-    ).pipe(record, "no death during the first ICU stay")
+        ~(died
+          & (pl.col("death_dttm") >= pl.col("first_icu_start_time"))
+          & (pl.col("death_dttm") <= pl.col("first_icu_end_time")))
+    ).pipe(record, "Survived the first ICU stay")
 
-    # Exclusion 3: direct ICU discharge (no opportunity to readmit).
-    cohort = cohort.filter(~pl.col("is_direct_icu_discharge")).pipe(
-        record, "not discharged directly from the ICU")
+    # Exclusion 3: nothing after the index ICU stay (no chance to readmit).
+    cohort = cohort.filter(pl.col("has_post_index_adt")).pipe(
+        record, "Moved to another unit after ICU (not discharged from ICU)")
 
-    # Exclusion 4: short first ICU stay.
+    # Exclusion 4: short index ICU stay.
     cohort = cohort.filter(
         (pl.col("first_icu_end_time") - pl.col("first_icu_start_time"))
         >= pl.duration(hours=MIN_ICU_STAY_HOURS)
-    ).pipe(record, f"first ICU stay >= {MIN_ICU_STAY_HOURS}h")
+    ).pipe(record, f"First ICU stay ≥ {MIN_ICU_STAY_HOURS} hours")
 
-    # Exclusion 5: intermediate ER visit.
-    cohort = cohort.filter(~pl.col("has_intermediate_er")).pipe(
-        record, "no intermediate ER visit")
+    # Exclusion 5: planned ICU return (next ICU before any Ward).
+    cohort = cohort.filter(~pl.col("has_planned_return")).pipe(
+        record, "No planned ICU return (back to ICU with no ward stay)")
+
+    # Exclusion 6: in-hospital death after the index ICU stay, before any
+    # readmission. A readmitted patient who dies later is kept (label 1).
+    cohort = cohort.filter(
+        ~(died
+          & (pl.col("death_dttm") > pl.col("first_icu_end_time"))
+          & (pl.col("discharge_dttm").is_null()
+             | (pl.col("death_dttm") <= pl.col("discharge_dttm")))
+          & (pl.col("second_icu_start_time").is_null()
+             | (pl.col("death_dttm") < pl.col("second_icu_start_time"))))
+    ).pipe(record, "No in-hospital death after ICU before any readmission")
 
     df = cohort.with_columns([
         pl.col("second_icu_start_time").is_not_null().cast(pl.Int32)
@@ -147,5 +161,5 @@ def build(clif_config: str) -> pl.DataFrame:
     ])
 
     df = assign_split(df, cfg["site"], admission_col="prediction_dttm").pipe(
-        record, "assigned to 75/25 train/test split")
+        record, "Final cohort (75% train / 25% test)")
     return finalize_cohort(df, OUTPUT_COLS, META)

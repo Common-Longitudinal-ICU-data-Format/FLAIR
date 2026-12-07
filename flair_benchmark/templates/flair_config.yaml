@@ -1,0 +1,20 @@
+# FLAIR site configuration (YAML). Every key is required.
+# Created by `flair init-config`; edit the values for your site.
+
+site: sitename                      # short site name; use "mimic" for MIMIC-IV
+data_directory: /path/to/clif/data  # folder holding the CLIF tables
+filetype: parquet                   # parquet | csv
+timezone: US/Central                # site IANA timezone, e.g. US/Eastern
+
+# Root folder for outputs: <site>_flair_phi/ (stays at the site) and
+# <site>_flair_non_phi_for_upload/ (the only folder meant to leave the site).
+output_directory: .
+
+# Snapshot = the frozen encounter IDs + reference hashes. It can live anywhere
+# at the site; keeping it is the site's responsibility.
+#   use_snapshot: no   create a NEW snapshot at snapshot_path. The run stops if
+#                      one already exists there (FLAIR never deletes a snapshot).
+#   use_snapshot: yes  reuse the snapshot at snapshot_path; the run stops if
+#                      there is none.
+use_snapshot: no
+snapshot_path: ./sitename_flair_v0.0.1

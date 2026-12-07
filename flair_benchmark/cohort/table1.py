@@ -34,7 +34,8 @@ Output JSON shape:
                                # (prevalence x n would recover a suppressed cell);
                                # true extremes 0.0 / 1.0 are shown. Multiclass:
                                # {level: proportion_or_None}; regression: None.
-    "continuous":  { "age_at_admission": {mean, std, median, q25, q75, min, max, n_missing},
+    "continuous":  { "age_at_admission": {mean, std, median, q25, q75, n_missing},
+                                         # ages capped at 89; no min/max for age
                      "sofa_max": {...}, "charlson_score": {...}, "elix_score": {...} },
                    # every stat is None where the stratum has < 10 non-null
                    # values; n_missing is 0 or a suppressed count.
@@ -145,7 +146,7 @@ def _index_sha256(cfg: dict) -> str | None:
         return None
 
 
-HASH_COLS = ["hospitalization_join_id", "prediction_dttm", "feature_cutoff_dttm",
+HASH_COLS = ["hospitalization_join_id", "prediction_dttm",
              "label", "split"]
 
 
@@ -551,6 +552,13 @@ def _stratum(df: pl.DataFrame, label_col: str | None = None,
 
 _EMPTY_CONTINUOUS = ("mean", "std", "median", "q25", "q75", "min", "max")
 
+# Ages above 89 are HIPAA identifiers. Every published age statistic is computed
+# on ages capped at AGE_CAP, and age never publishes min / max (each is one
+# patient's value).
+AGE_VAR = "age_at_admission"
+AGE_CAP = 89
+_AGE_DROPPED = ("min", "max")
+
 
 def _continuous_stats(df: pl.DataFrame, var: str) -> dict:
     """Summary stats for one continuous variable, suppression-aware.
@@ -563,12 +571,16 @@ def _continuous_stats(df: pl.DataFrame, var: str) -> dict:
     through the same `suppress()` as every other published count.
     """
     series = df[var]
+    is_age = var == AGE_VAR
+    if is_age:
+        series = series.cast(pl.Float64).clip(upper_bound=AGE_CAP)
     n_null = int(series.null_count())
     n_missing = 0 if n_null == 0 else suppress(n_null)   # a true zero is not PHI
     nn = series.drop_nulls()
+    keys = [k for k in _EMPTY_CONTINUOUS if not (is_age and k in _AGE_DROPPED)]
     if nn.len() < MIN_CELL_COUNT:
-        return {**{k: None for k in _EMPTY_CONTINUOUS}, "n_missing": n_missing}
-    return {
+        return {**{k: None for k in keys}, "n_missing": n_missing}
+    stats = {
         "mean": round(float(nn.mean()), 2),
         "std": round(float(nn.std()), 2) if nn.len() > 1 else 0.0,
         "median": round(float(nn.median()), 2),
@@ -576,8 +588,8 @@ def _continuous_stats(df: pl.DataFrame, var: str) -> dict:
         "q75": round(float(nn.quantile(0.75)), 2),
         "min": round(float(nn.min()), 2),
         "max": round(float(nn.max()), 2),
-        "n_missing": n_missing,
     }
+    return {**{k: stats[k] for k in keys}, "n_missing": n_missing}
 
 
 def _categorical_stats(df: pl.DataFrame, var: str) -> dict:

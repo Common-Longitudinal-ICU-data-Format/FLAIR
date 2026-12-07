@@ -31,7 +31,8 @@ FLAIR supports both; nothing locks you into one representation.
 
 ## How FLAIR loads CLIF
 
-The loaders in `flair_benchmark/cohort/clif.py` wrap clifpy and standardize the load:
+The loaders in `flair_benchmark/cohort/clif.py` wrap clifpy and standardize the load
+(`cfg` is the dict returned by `read_flair_config("flair_config.yaml")`):
 
 ```
 clifpy table.from_file(data_directory, filetype, timezone, filters)

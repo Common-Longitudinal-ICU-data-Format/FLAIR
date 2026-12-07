@@ -89,7 +89,7 @@ def test_t3_labels_reintubation_only_and_drops_death_only(monkeypatch):
         )
     episodes = pl.DataFrame(episode_rows)
 
-    monkeypatch.setattr(t3, "read_clif_config", lambda _: {"site": "test"})
+    monkeypatch.setattr(t3, "read_flair_config", lambda _: {"site": "test"})
     monkeypatch.setattr(t3, "base_icu_cohort", lambda _: (cohort, pl.DataFrame()))
     monkeypatch.setattr(t3, "load_or_build_encounter_index", lambda *_: idx)
     monkeypatch.setattr(t3, "load_respiratory_support", lambda *_args, **_kwargs: resp)
@@ -110,16 +110,15 @@ def test_t3_labels_reintubation_only_and_drops_death_only(monkeypatch):
     assert "e_death" not in labels
     assert "e_censor" not in labels
 
-    # prediction_dttm leads the extubation by PREDICTION_LEAD_MINUTES, and the
-    # feature cutoff sits on it. A "should we extubate?" model must not see the
+    # prediction_dttm leads the extubation by PREDICTION_LEAD_MINUTES and is the
+    # data boundary. A "should we extubate?" model must not see the
     # respiratory_support row that announces the extubation; the lead is what
-    # keeps it out. The cutoff rides in the cohort because `flair fe-meds` takes
-    # a parquet path, never the task module — see tasks/_finalize.py.
+    # keeps it out. There is no separate cutoff column (tasks/_finalize.py).
+    assert "feature_cutoff_dttm" not in out.columns
     for row in out.to_dicts():
         assert (row["extubation_dttm"] - row["prediction_dttm"]
                 == timedelta(minutes=t3.PREDICTION_LEAD_MINUTES))
-        assert row["feature_cutoff_dttm"] == row["prediction_dttm"]
-        assert row["feature_cutoff_dttm"] < row["extubation_dttm"]
+        assert row["prediction_dttm"] < row["extubation_dttm"]
 
 
 def test_t3_label_window_is_anchored_at_the_extubation_not_the_prediction(monkeypatch):
@@ -202,7 +201,7 @@ def test_t3_label_window_is_anchored_at_the_extubation_not_the_prediction(monkey
         ]
     )
 
-    monkeypatch.setattr(t3, "read_clif_config", lambda _: {"site": "test"})
+    monkeypatch.setattr(t3, "read_flair_config", lambda _: {"site": "test"})
     monkeypatch.setattr(t3, "base_icu_cohort", lambda _: (cohort, pl.DataFrame()))
     monkeypatch.setattr(t3, "load_or_build_encounter_index", lambda *_: idx)
     monkeypatch.setattr(t3, "load_respiratory_support", lambda *_a, **_k: resp)
@@ -285,7 +284,7 @@ def test_t3_post_discharge_death_does_not_defeat_censoring(monkeypatch):
         ]
     )
 
-    monkeypatch.setattr(t3, "read_clif_config", lambda _: {"site": "test"})
+    monkeypatch.setattr(t3, "read_flair_config", lambda _: {"site": "test"})
     monkeypatch.setattr(t3, "base_icu_cohort", lambda _: (cohort, pl.DataFrame()))
     monkeypatch.setattr(t3, "load_or_build_encounter_index", lambda *_: idx)
     monkeypatch.setattr(t3, "load_respiratory_support", lambda *_a, **_k: resp)
@@ -371,7 +370,7 @@ def test_t3_drops_imv_episodes_shorter_than_min_imv_hours(monkeypatch):
         ]
     )
 
-    monkeypatch.setattr(t3, "read_clif_config", lambda _: {"site": "test"})
+    monkeypatch.setattr(t3, "read_flair_config", lambda _: {"site": "test"})
     monkeypatch.setattr(t3, "base_icu_cohort", lambda _: (cohort, pl.DataFrame()))
     monkeypatch.setattr(t3, "load_or_build_encounter_index", lambda *_: idx)
     monkeypatch.setattr(t3, "load_respiratory_support", lambda *_a, **_k: resp)

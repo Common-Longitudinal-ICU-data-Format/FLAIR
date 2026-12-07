@@ -11,7 +11,6 @@ test_extubation_failure_label.py.
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 
 import polars as pl
@@ -50,13 +49,11 @@ def test_every_live_task_owns_its_clinical_policy_inline():
         assert meta["clinical_direction"] in ("above", "below"), name
 
 
-def test_finalize_cohort_always_stamps_a_feature_cutoff():
-    """feature_cutoff_dttm is a cohort CONTRACT column, not a task option.
+def test_finalize_cohort_has_no_separate_cutoff_column():
+    """prediction_dttm is the prediction time AND the only data boundary.
 
-    Feature extraction reads a cohort parquet and never imports the task module
-    (`flair fe-meds --task` is a path), so the cutoff has to travel as data. If it
-    were optional, features/_scope.py could not tell a task that wants the default
-    from a stale cohort that predates the column — and would have to guess.
+    There is no feature_cutoff_dttm column any more: a task whose natural event
+    time would leak the outcome moves prediction_dttm itself earlier.
     """
     from flair_benchmark.tasks._finalize import finalize_cohort
 
@@ -69,16 +66,8 @@ def test_finalize_cohort_always_stamps_a_feature_cutoff():
     cols = ["hospitalization_id", "hospitalization_join_id", "prediction_dttm"]
 
     out = finalize_cohort(df, cols, {"prediction_unit": "one-per-stay"})
-    assert "feature_cutoff_dttm" in out.columns
-    # default is the inclusive cutoff — unchanged behaviour for every task but T3
-    assert out["feature_cutoff_dttm"].to_list() == out["prediction_dttm"].to_list()
-
-    # a task that sets its own keeps it, even without listing it in OUTPUT_COLS
-    strict = df.with_columns(
-        (pl.col("prediction_dttm") - pl.duration(microseconds=1))
-        .alias("feature_cutoff_dttm"))
-    kept = finalize_cohort(strict, cols, {"prediction_unit": "one-per-stay"})
-    assert kept["feature_cutoff_dttm"].to_list() != kept["prediction_dttm"].to_list()
+    assert "feature_cutoff_dttm" not in out.columns
+    assert out["prediction_dttm"].to_list() == df["prediction_dttm"].to_list()
 
 
 def test_at_least_one_live_task_acts_on_low_risk():
@@ -141,20 +130,24 @@ def test_comorbidity_join_coalesces_keys():
     assert 'how="full"' in src and "coalesce=True" in src
 
 
-def test_read_clif_config_requires_site(tmp_path):
+def test_read_flair_config_requires_site(tmp_path):
     """D6: a missing 'site' must fail loudly — a defaulted 'unknown' silently
     applies the benchmark-window filter to MIMIC's shifted dates and empties
     the cohort."""
-    from flair_benchmark.cohort.clif import read_clif_config
+    import yaml
 
-    cfg = tmp_path / "clif_config.json"
-    cfg.write_text(json.dumps({"data_directory": "/tmp/x", "filetype": "parquet"}))
+    from flair_benchmark.cohort.clif import read_flair_config
+
+    full = {"site": "mimic", "data_directory": "/tmp/x", "filetype": "parquet",
+            "timezone": "US/Eastern", "output_directory": ".",
+            "use_snapshot": False, "snapshot_path": "./snap"}
+    cfg = tmp_path / "flair_config.yaml"
+    cfg.write_text(yaml.safe_dump({k: v for k, v in full.items() if k != "site"}))
     with pytest.raises(ValueError, match="site"):
-        read_clif_config(str(cfg))
+        read_flair_config(str(cfg))
 
-    cfg.write_text(json.dumps({"site": "mimic", "data_directory": "/tmp/x",
-                               "filetype": "parquet", "timezone": "US/Eastern"}))
-    assert read_clif_config(str(cfg))["site"] == "mimic"
+    cfg.write_text(yaml.safe_dump(full))
+    assert read_flair_config(str(cfg))["site"] == "mimic"
 
 
 def test_validate_taxonomy_rejects_bad_policy_values():
@@ -166,7 +159,7 @@ def test_validate_taxonomy_rejects_bad_policy_values():
     name = "icu_daily_ltach"
     good = {"name": name, "task_type": "binary", "task_class": "outcome",
             "temporal_pattern": "continuous", "prediction_unit": "one-per-window",
-            "clinical_threshold": 0.5, "clinical_action": "perform early tracheostomy",
+            "clinical_threshold": 0.5, "clinical_action": "early rehabilitation and care-transition planning",
             "clinical_direction": "above", "report_mode": "continuous",
             "landmark_horizon": 30}
     _validate_taxonomy(name, good)                          # passes

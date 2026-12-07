@@ -61,7 +61,7 @@ REPORT_MODES = {"episodic", "continuous"}
 # user can scaffold a working config entirely through the CLI. Those files are the
 # single source of truth.
 
-TEMPLATE_FILES = ("clif_config.json", "feature_config.yaml")
+TEMPLATE_FILES = ("flair_config.yaml", "feature_config.yaml")
 
 
 # ---------------------------------------------------------------------------
@@ -105,8 +105,8 @@ def dependency_versions() -> dict:
     """Installed clifpy / polars versions, stamped into every audit block.
 
     Both change results (clifpy: loaders, SOFA, comorbidity; polars: sort, cast,
-    hash), so two sites' numbers are only comparable on the same versions — the
-    `[benchmark]` extra pins them for leaderboard runs. Read from package metadata
+    hash), so two sites' numbers are only comparable on the same versions —
+    flair-benchmark pins both exactly in its dependencies. Read from package metadata
     so clifpy is never imported here; None when a package is not installed.
     """
     from importlib.metadata import PackageNotFoundError, version

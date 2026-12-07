@@ -12,13 +12,18 @@ per-landmark ``n`` is a true Kaplan-Meier "No. at risk" that falls as events
 occur and stays end. Nothing anchors on the event or the outcome: the slice at
 day t is exactly the cohort a deployed model would score on day t.
 
-FOUR NUMBERS. That is the whole file:
+THE NUMBERS. That is the whole file:
 
-    auroc              ranking, pair-weighted across landmarks (Heagerty & Zheng
-                       2005 — the time-varying / dynamic AUC)
-    auprc              ranking under class imbalance, case-weighted
-    brier              accuracy of the probabilities themselves
-    calibration_slope  do the probabilities mean what they say (1.0 = yes)
+    auroc                  ranking, pair-weighted across landmarks (Heagerty &
+                           Zheng 2005 — the time-varying / dynamic AUC)
+    auprc                  ranking under class imbalance, case-weighted
+    brier                  accuracy of the probabilities themselves
+    calibration_slope      do the probabilities spread right (1.0 = yes)
+    calibration_intercept  calibration-in-the-large: logistic fit of y on
+                           logit(p) with the slope FIXED at 1 (0.0 = yes;
+                           > 0 under-predicts, < 0 over-predicts)
+    mean_predicted         mean predicted risk
+    observed_rate          observed event rate (compare with mean_predicted)
 
 Each is published pooled (one headline number with a CI) and per landmark (the
 curve behind it, with a CI ribbon). NO fairness, NO thresholds, NO ROC/PR
@@ -39,7 +44,9 @@ metric is made of:
                                   error IS the pooled mean squared error.
     slope  ONE logistic fit over all landmark rows — NOT a mean of per-landmark
            slopes. Averaging regression coefficients is a different estimator,
-           and a single degenerate landmark would poison the mean.
+           and a single degenerate landmark would poison the mean. The
+           intercept, mean_predicted and observed_rate pool the same way (all
+           landmark rows at once).
 
 ONE BOOTSTRAP for all of it: resample hospitalizations, recompute every
 landmark's four values and all four pooled values inside that replicate. One
@@ -62,13 +69,15 @@ from flair_benchmark.report._stats import (
 BLOCK = "hospitalization_join_id"
 MIN_LANDMARK_N = MIN_CELL_COUNT
 
-METRICS = ("auroc", "auprc", "brier", "calibration_slope")
+METRICS = ("auroc", "auprc", "brier", "calibration_slope",
+           "calibration_intercept", "mean_predicted", "observed_rate")
 
 _METHOD = (
     "pooled dynamic AUC per Heagerty & Zheng 2005 (pair-weighted across forward "
     "landmarks); landmarking per van Houwelingen. AUPRC is case-weighted, Brier "
-    "is n-weighted, and the calibration slope is a single logistic fit over all "
-    "landmark rows. Every CI is one shared stay-level bootstrap: one "
+    "is n-weighted, and the calibration slope and calibration-in-the-large "
+    "intercept (slope fixed at 1) are single logistic fits over all landmark "
+    "rows; mean_predicted / observed_rate pool all landmark rows. Every CI is one shared stay-level bootstrap: one "
     "hospitalization resample per replicate, all landmark and pooled values "
     "recomputed on it, percentile (2.5, 97.5).")
 
@@ -82,7 +91,7 @@ _EPS = 1e-6
 
 def build_landmark(preds: pl.DataFrame, meta: dict,
                    n_landmarks: int | None = None) -> dict:
-    """Four pooled numbers with CIs, plus the per-landmark curve behind them."""
+    """Pooled numbers with CIs, plus the per-landmark curve behind them."""
     horizon = _resolve_horizon(meta, n_landmarks)
     label_col = meta["label_column"]
 
@@ -202,7 +211,49 @@ def _metrics(y: np.ndarray, p: np.ndarray,
         "auprc": float(average_precision_score(y, p, sample_weight=w)),
         "brier": _brier(y, p, w),
         "calibration_slope": slope,
+        **_calibration_in_the_large(y, p, w),
     }
+
+
+def _calibration_in_the_large(y: np.ndarray, p: np.ndarray,
+                              w: np.ndarray | None) -> dict[str, float | None]:
+    """Calibration intercept (slope fixed at 1), mean predicted, observed rate."""
+    weights = np.ones(len(y), dtype=float) if w is None else w.astype(float)
+    total = float(weights.sum())
+    if total <= 0:
+        return {"calibration_intercept": None, "mean_predicted": None,
+                "observed_rate": None}
+    return {
+        "calibration_intercept": calibration_intercept(y, p, weights),
+        "mean_predicted": float((p * weights).sum() / total),
+        "observed_rate": float((y * weights).sum() / total),
+    }
+
+
+def calibration_intercept(y: np.ndarray, p: np.ndarray,
+                          w: np.ndarray | None = None) -> float | None:
+    """Calibration-in-the-large: a in logit(P(y=1)) = a + logit(p).
+
+    The slope is fixed at 1 (logit(p) is an offset), so ``a`` measures only the
+    overall level: 0 when mean risk matches the event rate, > 0 when the model
+    under-predicts, < 0 when it over-predicts. One-parameter Newton/IRLS.
+    """
+    weights = np.ones(len(y), dtype=float) if w is None else w.astype(float)
+    if float(weights.sum()) <= 0 or len(np.unique(y)) < 2:
+        return None
+    q = np.clip(p, _EPS, 1 - _EPS)
+    offset = np.log(q / (1 - q))
+    target = y.astype(float)
+    a = 0.0
+    for _ in range(50):
+        mu = 1.0 / (1.0 + np.exp(-np.clip(a + offset, -30, 30)))
+        grad = float((weights * (target - mu)).sum())
+        hess = float((weights * mu * (1 - mu)).sum()) + 1e-10
+        step = grad / hess
+        a += step
+        if abs(step) < 1e-9:
+            break
+    return float(a) if np.isfinite(a) else None
 
 
 def _brier(y: np.ndarray, p: np.ndarray, w: np.ndarray | None) -> float:
@@ -302,13 +353,14 @@ def _pool(slices: list[tuple], w_of: dict[int, np.ndarray] | None = None) -> dic
 
     if not all_y:
         return dict.fromkeys(METRICS)
-    slope, _ = logistic_slope_intercept(
-        np.concatenate(all_y), np.concatenate(all_p), np.concatenate(all_w))
+    cy, cp, cw = np.concatenate(all_y), np.concatenate(all_p), np.concatenate(all_w)
+    slope, _ = logistic_slope_intercept(cy, cp, cw)
     return {
         "auroc": auc_num / auc_den if auc_den > 0 else None,
         "auprc": ap_num / ap_den if ap_den > 0 else None,
         "brier": br_num / br_den if br_den > 0 else None,
         "calibration_slope": slope,
+        **_calibration_in_the_large(cy, cp, cw),
     }
 
 

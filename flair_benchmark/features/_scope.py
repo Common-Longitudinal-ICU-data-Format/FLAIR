@@ -9,7 +9,7 @@ hospitalizations that have no prediction row of their own. Loading only the
 cohort's own ids would silently drop those siblings' events, so the id set is
 expanded back through the stitch index.
 
-HOW FAR: the no-future cutoff is applied at hospitalization_join_id grain, not
+HOW FAR: the prediction-time bound is applied at hospitalization_join_id grain, not
 per row — see `feature_scope` for why the widest row in a block governs. This is
 a LOADING bound, not the leakage guard: a caller that stops here and feeds the
 result to a model has leaked, because an early prediction row of a multi-window
@@ -33,7 +33,6 @@ from flair_benchmark.cohort.stitch import (
 )
 
 HORIZON_COL = "end_time"
-CUTOFF_COL = "feature_cutoff_dttm"
 
 
 @dataclass(frozen=True)
@@ -53,13 +52,12 @@ def feature_scope(
 
     ``hospitalization_ids`` is the full raw hospitalization set to load from CLIF.
     ``horizons`` has one row per hospitalization_join_id and, in ``end_time``, the
-    last instant whose data may be used — ``max(feature_cutoff_dttm)``, the
-    cohort-contract column stamped by ``tasks/_finalize.py`` (see there for why the
-    cutoff travels as a value). It equals ``prediction_dttm`` for every task except
-    one whose prediction timestamp would itself leak the outcome.
+    last instant whose data may be used — ``max(prediction_dttm)`` over the block.
+    prediction_dttm is the prediction time and the only data boundary: data at or
+    before it may be used, nothing after it (see ``tasks/_finalize.py``).
 
-    Callers filter INCLUSIVELY against it (``time <= end_time``); a task wanting a
-    strict cutoff moves the value, not the comparison.
+    Callers filter INCLUSIVELY against it (``time <= end_time``); a task that needs
+    an earlier boundary moves prediction_dttm itself, not the comparison.
     """
     idx = load_or_build_encounter_index(clif_cfg)
 
@@ -72,26 +70,10 @@ def feature_scope(
     hosp_ids = members_of_joins(idx, join_ids)
 
     if "prediction_dttm" in df.columns:
-        if CUTOFF_COL not in df.columns:
-            if require_horizon:
-                raise ValueError(
-                    f"cohort is missing {CUTOFF_COL!r} — regenerate it with "
-                    f"`flair load-task` on this version of FLAIR. Falling back to "
-                    f"prediction_dttm would silently give an INCLUSIVE feature "
-                    f"cutoff, which leaks the outcome for any task whose cutoff "
-                    f"is set earlier than its prediction time."
-                )
-            cutoff = pl.col("prediction_dttm")
-        else:
-            # Coalesce per ROW before aggregating. A bare .max() over a partly-null
-            # column skips nulls, which would let a sibling row's cutoff govern the
-            # null row instead of that row's own prediction time.
-            cutoff = pl.coalesce([pl.col(CUTOFF_COL), pl.col("prediction_dttm")])
         # max() over the join block: end_time is a LOADING bound for the whole
-        # encounter (the per-prediction cut happens downstream in the count
-        # featurizer), so the widest row governs. Safe while a task's cutoff is
-        # monotone in prediction_dttm, which is true of every cutoff shipped.
-        horizons = df.group_by(JOIN_ID).agg(cutoff.max().alias(HORIZON_COL))
+        # encounter (the per-prediction cut at each row's own prediction_dttm
+        # happens downstream in the featurizer), so the latest row governs.
+        horizons = df.group_by(JOIN_ID).agg(pl.col("prediction_dttm").max().alias(HORIZON_COL))
     elif require_horizon:
         raise ValueError("feature extraction requires prediction_dttm in task_df")
     else:

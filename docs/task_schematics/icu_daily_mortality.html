@@ -155,7 +155,7 @@ flowchart TD
   grid["daily 07:00 grid<br/>d ∈ [pred_start, pred_stop), step = 24h"]
   label["broadcast label_*<br/>T1: y=1 iff disp ∈ {Expired, Hospice}<br/>T2: y=1 iff disp matches ltach|long.?term<br/>(null / Still Admitted ⇒ 0)"]
   split["train/test split<br/>(temporal; random 75/25 for site=mimic)"]
-  out(["output parquet<br/>(label_mortality or label_ltach,<br/>window_number, prediction_id,<br/>feature_cutoff_dttm, split)"])
+  out(["output parquet<br/>(label_mortality or label_ltach,<br/>window_number, prediction_id,<br/>prediction_dttm, split,<br/>window_end_dttm (evaluation only))"])
   xicu["EXCLUDE: no ICU ADT"]
   xshort["EXCLUDE: stay ends before<br/>first 07:00 grid point"]
   raw --> cohort --> icu --> timing --> ps --> pp --> grid --> label --> split --> out
@@ -182,7 +182,7 @@ flowchart TD
     <li>Explode the daily 07:00 grid \([\text{pred\_start}_i, \text{pred\_stop}_i)\) per encounter (<code>pl.datetime_ranges</code>, <code>interval="24h"</code>, <code>closed="left"</code>).</li>
     <li>Broadcast the label (disp &isin; {expired, hospice}, null-safe via <code>fill_null(False)</code>) to every grid row.</li>
     <li>Apply the train/test split (<code>flair_benchmark.cohort.stitch.assign_split</code>), keyed on <code>prediction_dttm</code>: temporal, or random 75/25 for <code>site="mimic"</code>.</li>
-    <li>Select <code>OUTPUT_COLS</code>, append <code>window_number</code>, <code>prediction_id</code>, and <code>feature_cutoff_dttm</code> (<code>finalize_cohort</code>), and persist as parquet.</li>
+    <li>Select <code>OUTPUT_COLS</code>, append <code>window_number</code> and <code>prediction_id</code> (<code>finalize_cohort</code>), and persist as parquet. <code>prediction_dttm</code> is the prediction time and the only data boundary; <code>window_end_dttm</code> (when the stay's prediction window ends) is an evaluation-only column used by the continuous report's peak-score lead rule, not a feature.</li>
   </ol>
 
   <h2>Design choices and rationale</h2>

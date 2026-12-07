@@ -175,11 +175,13 @@ def test_reports_are_scored_on_the_test_split(episodic_dir):
 # --------------------------------------------------------------- the contents
 
 
-def test_continuous_landmark_holds_the_four_pooled_numbers(continuous_dir):
+def test_continuous_landmark_holds_the_pooled_numbers(continuous_dir):
     pooled = load(continuous_dir, "landmark")["pooled"]
     assert set(pooled) == {
         "auroc", "auroc_ci", "auprc", "auprc_ci",
-        "brier", "brier_ci", "calibration_slope", "calibration_slope_ci"}
+        "brier", "brier_ci", "calibration_slope", "calibration_slope_ci",
+        "calibration_intercept", "calibration_intercept_ci",
+        "mean_predicted", "mean_predicted_ci", "observed_rate", "observed_rate_ci"}
 
 
 def test_continuous_bundle_has_no_landmark_fairness(continuous_dir):

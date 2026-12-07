@@ -3,9 +3,9 @@
 [← back to FLAIR 101](../101.md)
 
 FLAIR gives you **two ways** to turn CLIF data into model inputs. Both must honor the
-per-row `feature_cutoff_dttm` (no data after the prediction point). `fe-meds` only cuts
-each encounter at its **latest** `feature_cutoff_dttm`; the per-row cut is on you in both
-modes. Pick by how much control vs. convenience you want.
+per-row `prediction_dttm` — the prediction time and the only data boundary (data at or
+before it may be used, nothing after it). `fe-meds` only cuts each encounter at its
+**latest** `prediction_dttm`; the per-row cut is on you in both modes. Pick by how much control vs. convenience you want.
 
 | mode | how | output | when to use |
 |---|---|---|---|
@@ -18,11 +18,11 @@ Use clifpy directly — FLAIR does not wrap it:
 
 ```python
 from clifpy import ClifOrchestrator
-from flair_benchmark.cohort.clif import read_clif_config
+from flair_benchmark.cohort.clif import read_flair_config
 from flair_benchmark.cohort.stitch import load_or_build_encounter_index, members_of_joins
 
-cfg = read_clif_config("clif_config.json")
-idx = load_or_build_encounter_index(cfg)   # fixed 6 h gap
+cfg = read_flair_config("flair_config.yaml")
+idx = load_or_build_encounter_index(cfg)   # reads <snapshot_path>/encounter_index.parquet (fixed 6 h gap)
 hosp_ids = members_of_joins(idx, cohort["hospitalization_join_id"].unique().to_list())
 
 co = ClifOrchestrator(data_directory=..., filetype="parquet", timezone="US/Eastern")
@@ -36,7 +36,7 @@ wide = co.wide_df
 ```
 
 > ⚠️ **clifpy applies no leakage guard.** You must enforce the rule yourself: join
-> `cohort.parquet` and keep only rows with `event_time <= feature_cutoff_dttm` for that
+> `cohort.parquet` and keep only rows with `event_time <= prediction_dttm` for that
 > stay. Pull `hospitalization_id`s from the cohort's *stitched* encounter
 > (`hospitalization_join_id`) so sibling hospitalizations in the same encounter aren't
 > dropped (that is what `members_of_joins` above does) — see
@@ -52,15 +52,17 @@ flair fe-meds \
   --out meds.parquet
 ```
 
-It reads `cohort.parquet` (which must carry `prediction_dttm` and `feature_cutoff_dttm`;
-a cohort without `feature_cutoff_dttm` raises `ValueError` — regenerate it with
-`flair load-task`), expands each `hospitalization_join_id` to all its member
-hospitalizations, loads CLIF via clifpy, cuts every event at the **encounter's latest**
-`feature_cutoff_dttm`, and writes **ELF-long** parquet.
+It reads `cohort.parquet` (which must carry `prediction_dttm`; a cohort without it raises
+`ValueError` — regenerate it with `flair load-task`), expands each
+`hospitalization_join_id` to all its member hospitalizations on the frozen IDs of the
+snapshot (the `snapshot_path` of the `flair_config.yaml` that `feature_config.yaml`
+points to; there is no `--snapshot` flag, and a `snapshot_path` without
+`encounter_index.parquet` is refused), loads CLIF via clifpy, cuts every event at the
+**encounter's latest** `prediction_dttm`, and writes **ELF-long** parquet.
 
-> ⚠️ For a daily task an encounter's events run up to its *last* day's cutoff, so a row
-> predicting on day 2 can see day 5's events. Before training, join on
-> `hospitalization_join_id` and keep `time <= feature_cutoff_dttm` for each row.
+> ⚠️ For a daily task an encounter's events run up to its *last* day's prediction time, so
+> a row predicting on day 2 can see day 5's events. Before training, join on
+> `hospitalization_join_id` and keep `time <= prediction_dttm` for each row.
 
 ## The ELF long schema
 
@@ -71,7 +73,7 @@ clinical event:
 | column | type | notes |
 |---|---|---|
 | `subject_id` | str | = `patient_id` |
-| `time` | datetime (tz-naive) | always `≤` the encounter's max `feature_cutoff_dttm` |
+| `time` | datetime (tz-naive) | always `≤` the encounter's max `prediction_dttm` |
 | `code` | str | `<DOMAIN>//<category>//<unit>`; just `<DOMAIN>//<category>` when a row has no dose and no unit |
 | `numeric_value` | float | nullable (numeric events) |
 | `unit` | str | required where `numeric_value` is set |
@@ -95,8 +97,8 @@ it keeps downstream feature code reusable across tasks and sites.
 `flair init-config` scaffolds it. It drives `fe-meds`:
 
 ```yaml
-clif_config: clif_config.json
-output_directory: ./output/features
+flair_config: flair_config.yaml            # relative to this file's folder
+output_directory: ./output/features        # convention; --out overrides
 
 # fe-meds: lightweight med stream, raw dose + raw unit, NO conversion
 meds_stream:
@@ -132,8 +134,10 @@ stable path unless you are working inside the repo. Its output is MEDS-shaped, n
 ELF schema above: there is no `unit` column, and `numeric_value` is Float32. Two
 environment variables tune it (`fe-meds` reads neither):
 
-- `FLAIR_MEDS_WORKERS` — domains run in parallel. Precedence: the `max_workers`
-  argument, then `elf_cfg["max_workers"]`, then this variable, then `min(4, n_domains)`.
+- `FLAIR_MEDS_WORKERS` — domains run **serially** by default (clifpy shares one DuckDB
+  connection across threads); set this (e.g. `4`) to opt into parallel domain workers.
+  Precedence: the `max_workers` argument, then `elf_cfg["max_workers"]`, then this
+  variable, then `1`.
 - `FLAIR_PUSHDOWN_MAX_IDS` (default `50000`) — above this many ids, a table is loaded in
   full and filtered in memory instead of pushing the id filter down to DuckDB.
 
@@ -149,6 +153,6 @@ features:
 - **numeric** codes → 2 levels: `LAB//lactate//mmol/l//bmp` → `LAB//lactate`
 - **categorical** codes → 3 levels: `RESP//device_category//imv` (unchanged)
 
-Then events with `time ≤ feature_cutoff_dttm` are counted per `prediction_id`, and the
+Then events with `time ≤ prediction_dttm` are counted per `prediction_id`, and the
 **vocabulary is fit on the train split only**. Every lactate measurement counts as one
 feature regardless of unit; every vancomycin dose counts as one regardless of action.

@@ -34,10 +34,13 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
   <p class="lead">
     At the end of a patient's first ICU stay, predict whether the patient will
     return to the ICU later in the <em>same</em> hospitalization through an unplanned
-    path. The signal is derived entirely from the CLIF ADT location history. A return
-    must contain an intervening Ward location to count as a readmission. An ICU return
-    through Other without a Ward does not set the label and does not change the first ICU
-    stay or prediction time. One prediction per surviving hospitalization.
+    path. The signal is derived entirely from the CLIF ADT location history.
+    ICU&rarr;Procedural/Radiology/Dialysis&rarr;ICU trips are merged into one ICU stay;
+    the first merged ICU group is the index stay and the prediction time is its end.
+    The label is 1 when, after the index stay, the patient reaches a Ward and later
+    returns to an ICU (other ADT locations may sit between the Ward and that ICU).
+    A return to ICU before any Ward is a planned return and is excluded.
+    One prediction per surviving hospitalization.
   </p>
 
   <div class="audit">
@@ -76,9 +79,11 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
       either side collapse into a single ICU stay. Merging <em>before</em> the drop is
       what lets a multi-row allowed trip be recognised as one interval.</dd>
     <dt>Ward-required return</dt>
-    <dd>After the first ICU group, the first later ICU group with at least one intervening
-      Ward group supplies <code>second_icu_start_time</code>. Other-only returns are ignored
-      for the label without changing the first ICU group's start or end.</dd>
+    <dd>After the first ICU group, the first later ICU group that comes after a Ward group
+      supplies <code>second_icu_start_time</code>; any other locations may sit between that
+      Ward and the ICU. When the <em>next</em> ICU group comes before any Ward
+      (ICU&rarr;stepdown/ER/other non-Ward&rarr;ICU), the stay is flagged
+      <code>has_planned_return</code> and excluded.</dd>
     <dt>First / second ICU stay</dt>
     <dd>Rank the merged ICU groups by <code>in_dttm</code>. Group 1 yields
       \(t^{\text{ICU}_1,\text{start}}_i, t^{\text{ICU}_1,\text{end}}_i\). The
@@ -86,9 +91,9 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
       group (<code>require_ward_return=True</code>, see above); its start is
       <code>second_icu_start_time</code>.</dd>
     <dt>Prediction time</dt>
-    <dd>\(\text{prediction\_dttm}_i = t^{\text{ICU}_1,\text{end}}_i\) (decision made at first-ICU discharge).</dd>
-    <dt>Feature cutoff</dt>
-    <dd><code>feature_cutoff_dttm = prediction_dttm</code>: all data up to the first-ICU discharge may be used (no fixed lookback, no window columns).</dd>
+    <dd>\(\text{prediction\_dttm}_i = t^{\text{ICU}_1,\text{end}}_i\) (decision made at first-ICU discharge).
+      It is also the data boundary: all data at or before the first-ICU discharge may be used,
+      nothing after it (no fixed lookback, no window columns).</dd>
     <dt>Label (label_icu_readmission)</dt>
     <dd>\[ y_i = \mathbb{1}\!\left[\texttt{second\_icu\_start\_time}_i \neq \varnothing\right]. \]</dd>
   </dl>
@@ -97,12 +102,17 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
   <ul>
     <li>Age at admission \(\ge 18\) with valid <code>admission_dttm</code> and <code>discharge_dttm</code>.</li>
     <li>\(\ge 1\) ICU ADT record (first ICU stay defined).</li>
-    <li><strong>Exclude</strong> hospitalizations with no ICU data — realized as an inner join with the timing table.</li>
-    <li><strong>Exclude</strong> death during the first ICU stay (<code>death_dttm</code> ∈ \([t^{\text{ICU}_1,\text{start}}_i, t^{\text{ICU}_1,\text{end}}_i]\)): the readmission outcome is undefined.</li>
-    <li><strong>Exclude</strong> direct ICU discharge (the last merged location is ICU): no opportunity to readmit.</li>
-    <li><strong>Exclude</strong> a first ICU stay shorter than <code>MIN_ICU_STAY_HOURS = 24</code> hours: too brief to have produced the ICU-discharge decision the prediction is anchored on.</li>
-    <li><strong>Exclude</strong> an intermediate ER visit (an ER location after the first location), which confounds the planned/unplanned distinction.</li>
   </ul>
+  <p>STROBE steps, in order (each recorded in Table 1's <code>attrition</code>):</p>
+  <ol>
+    <li><strong>First ICU stay (procedure/radiology/dialysis trips merged)</strong>: hospitalizations with no ICU data are dropped by the inner join with the timing table.</li>
+    <li><strong>Survived the first ICU stay</strong> (<code>death_dttm</code> ∈ \([t^{\text{ICU}_1,\text{start}}_i, t^{\text{ICU}_1,\text{end}}_i]\) is excluded): the readmission outcome is undefined.</li>
+    <li><strong>Moved to another unit after ICU (not discharged from ICU)</strong>: no ADT data after the index ICU discharge (discharged from the first ICU stay) is excluded, since there is no opportunity to readmit.</li>
+    <li><strong>First ICU stay ≥ 24 hours</strong> (<code>MIN_ICU_STAY_HOURS</code>): a shorter stay is too brief to have produced the ICU-discharge decision the prediction is anchored on.</li>
+    <li><strong>No planned ICU return (back to ICU with no ward stay)</strong>: the next ICU stay comes before any Ward (ICU&rarr;stepdown/ER/other non-Ward&rarr;ICU) is excluded.</li>
+    <li><strong>No in-hospital death after ICU before any readmission</strong>: a patient who dies in hospital after the index stay without having been readmitted is excluded; one who is readmitted and then dies is kept (label 1).</li>
+    <li><strong>Final cohort (75% train / 25% test).</strong></li>
+  </ol>
 
   <h3>CLIF tables and categories used</h3>
   <p>Task T5 reads three CLIF v2.1 tables. The entire readmission signal is the
@@ -134,45 +144,48 @@ flowchart TD
   timing["compute_readmission_timing<br/>map locations; drop allowed ICU gaps;<br/>select first post-Ward ICU return"]
   rank["rank merged ICU stays<br/>⇒ first_icu, second_icu"]
   death{"death in 1st ICU?"}
-  direct{"direct ICU discharge?"}
+  post{"no ADT after 1st ICU?"}
   short{"1st ICU stay &lt; 24h?"}
-  er{"intermediate ER?"}
-  label["label = 1 iff second_icu_start_time exists"]
-  window["prediction_dttm = feature_cutoff_dttm<br/>= ICU₁ end"]
+  planned{"next ICU before any Ward?<br/>(planned return)"}
+  later{"in-hospital death after 1st ICU<br/>before a readmission?"}
+  label["label = 1 iff second_icu_start_time exists<br/>(Ward, then later ICU)"]
+  window["prediction_dttm = ICU₁ end"]
   split["train/test split<br/>(temporal; random 75/25 for site=mimic)"]
-  out(["output parquet<br/>(label_icu_readmission, prediction_id,<br/>feature_cutoff_dttm, split)"])
+  out(["output parquet<br/>(label_icu_readmission, prediction_id,<br/>prediction_dttm, split)"])
   xicu["EXCLUDE: no ICU ADT"]
   xdeath["EXCLUDE: death during 1st ICU"]
-  xdirect["EXCLUDE: direct ICU discharge"]
+  xpost["EXCLUDE: no ADT after 1st ICU"]
   xshort["EXCLUDE: short stay (&lt;24h)"]
-  xer["EXCLUDE: intermediate ER"]
+  xplanned["EXCLUDE: planned ICU return"]
+  xlater["EXCLUDE: death before readmission"]
   raw --> cohort --> timing --> rank --> death
-  death -->|no| direct -->|no| short -->|no| er -->|no| label --> window --> split --> out
+  death -->|no| post -->|no| short -->|no| planned -->|no| later -->|no| label --> window --> split --> out
   cohort -.-> xicu
   death -.->|yes| xdeath
-  direct -.->|yes| xdirect
+  post -.->|yes| xpost
   short -.->|yes| xshort
-  er -.->|yes| xer
+  planned -.->|yes| xplanned
+  later -.->|yes| xlater
   classDef excl fill:#fbeaea,stroke:#cc6666,stroke-dasharray:4 3,color:#933;
   classDef outc fill:#e6f6ec,stroke:#3a8a63,stroke-width:2px;
-  class xicu,xdeath,xdirect,xshort,xer excl
+  class xicu,xdeath,xpost,xshort,xplanned,xlater excl
   class out outc
     </pre>
     <p class="caption">Build pipeline for T5. Solid arrows: main flow. Dashed red
-      arrows: exclusions. The diamonds gate hospitalizations on death-in-ICU, direct
-      ICU discharge, short stay, and intermediate ER. The label is set by the
-      existence of a later ICU stay with an intervening Ward after allowed-gap removal
-      and equivalent-location merging.</p>
+      arrows: exclusions. The diamonds gate hospitalizations on death-in-ICU, no ADT
+      after the first ICU stay, short stay, planned ICU return, and in-hospital death
+      before a readmission. The label is set by the existence of a later ICU stay after
+      a Ward, following allowed-gap removal and equivalent-location merging.</p>
   </div>
 
   <ol>
     <li>Load CLIF tables: <code>hospitalization</code>, <code>patient</code>, <code>adt</code> via <code>base_icu_cohort</code>.</li>
     <li>Apply adult-ICU cohort filters (age, valid admission/discharge, ≥1 ICU ADT).</li>
-    <li><code>compute_readmission_timing(adt)</code>: map locations; merge equivalent-location runs; drop allowed procedural/radiology/dialysis gaps bracketed by ICU and re-merge; preserve the first ICU timing; select the first later ICU with an intervening Ward; flag <code>is_direct_icu_discharge</code> and <code>has_intermediate_er</code>.</li>
+    <li><code>compute_readmission_timing(adt)</code>: map locations; merge equivalent-location runs; drop allowed procedural/radiology/dialysis gaps bracketed by ICU and re-merge; preserve the first ICU timing; select the first later ICU after a Ward; flag <code>has_post_index_adt</code> and <code>has_planned_return</code>.</li>
     <li>Inner-join timing into the cohort (drops no-ICU hospitalizations).</li>
-    <li>Apply the four remaining exclusions: death during first ICU stay; direct ICU discharge; first ICU stay &lt; <code>MIN_ICU_STAY_HOURS</code> (24h); intermediate ER.</li>
+    <li>Apply the five remaining exclusions, in order: death during first ICU stay; no ADT after the first ICU stay; first ICU stay &lt; <code>MIN_ICU_STAY_HOURS</code> (24h); planned ICU return (next ICU before any Ward); in-hospital death after the first ICU stay before a readmission.</li>
     <li>Label \(y_i = \mathbb{1}[\texttt{second\_icu\_start\_time} \neq \varnothing]\).</li>
-    <li>Set <code>prediction_dttm = feature_cutoff_dttm = ICU₁ end</code>.</li>
+    <li>Set <code>prediction_dttm = ICU₁ end</code> (the prediction time and the data boundary).</li>
     <li>Assign the train/test split (temporal; random 75/25 for <code>site="mimic"</code>; keyed on <code>prediction_dttm</code>); select <code>OUTPUT_COLS</code>; persist as parquet.</li>
   </ol>
 
@@ -191,11 +204,12 @@ flowchart TD
   <h4>Why require an intervening Ward location</h4>
   <p>
     A patient must first reach a Ward before a later ICU entry is considered a
-    readmission. Returns through only Other can reflect internal transfers, recovery
-    areas, or site-specific ADT mappings rather than a completed ICU discharge. These
-    returns are ignored for the label while preserving the original first ICU stay and
-    prediction time. Procedural, Radiology, and Dialysis gaps retain their standard
-    merge behavior.
+    readmission. A return to ICU before any Ward (through stepdown, ER, or another
+    non-Ward location) can reflect internal transfers, recovery areas, or site-specific
+    ADT mappings rather than a completed ICU discharge, so it is treated as a planned
+    return and the stay is excluded. Once the patient has reached a Ward, other locations
+    may sit between that Ward and the return to ICU. Procedural, Radiology, and Dialysis
+    gaps retain their standard merge behavior.
   </p>
 
   <h4>Why one-per-stay (not continuous)</h4>
@@ -207,14 +221,16 @@ flowchart TD
     daily rows).
   </p>
 
-  <h4>Why the four post-cohort exclusions</h4>
+  <h4>Why the five post-cohort exclusions</h4>
   <p>
-    Death in the first ICU stay makes the outcome undefined; a direct ICU discharge
-    removes any opportunity to readmit (a structurally guaranteed negative); a
-    first ICU stay shorter than 24h is too brief to have produced the ICU-discharge
-    decision the prediction is anchored on; an intermediate ER visit muddies the planned/unplanned reading of a
-    subsequent ICU entry. Each is a deterministic ADT/timestamp predicate, applied in
-    a fixed order.
+    Death in the first ICU stay makes the outcome undefined; no ADT data after the
+    first ICU stay removes any opportunity to readmit (a structurally guaranteed
+    negative); a first ICU stay shorter than 24h is too brief to have produced the
+    ICU-discharge decision the prediction is anchored on; a planned ICU return (next
+    ICU before any Ward) is not an unplanned readmission; and an in-hospital death after
+    the index stay before any readmission is a competing outcome that would otherwise
+    read as a negative (a patient readmitted first and then dying is kept, label 1).
+    Each is a deterministic ADT/timestamp predicate, applied in a fixed order.
   </p>
 
   <h2>Out of scope</h2>

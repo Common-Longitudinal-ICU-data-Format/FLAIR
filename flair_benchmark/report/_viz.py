@@ -362,10 +362,10 @@ def _unit(step: dict) -> str:
 
 
 # Plot wording only: the attrition keys stay n_encounters / n_hospitalizations,
-# but a stitched encounter is labelled by its column name so the figure matches
-# the cohort file a reader will open.
-JOIN_LABEL = "hospitalization_join_id"
-_UNIT_LABEL = {"encounters": JOIN_LABEL, "hospitalizations": "hospitalizations"}
+# but the figure uses clinical words: a hospitalization is an "admission" and a
+# stitched encounter (hospitalization_join_id) is a "stay".
+JOIN_LABEL = "stays"
+_UNIT_LABEL = {"encounters": JOIN_LABEL, "hospitalizations": "admissions"}
 
 
 def _strobe_box(ax, x, y, w, h, text, edge, *, muted=False, bold_first=False):
@@ -434,7 +434,7 @@ def _strobe_flow_fig(table1: dict, plt):
         mid = top + gap / 2
         excluded = s.get(f"n_excluded_{unit}")
         if excluded is None:                    # unit switched at this step
-            ax.text(main_x + 0.15, mid, f"hospitalizations merged into {JOIN_LABEL}",
+            ax.text(main_x + 0.15, mid, "admissions combined into stays",
                     fontsize=7.5, color=_INK_2, style="italic", va="center")
             continue
         muted = excluded == 0
@@ -486,7 +486,7 @@ def _strobe_attrition_fig(table1: dict, plt):
     switch = next((i for i, s in enumerate(steps) if "n_encounters" in s), None)
     if switch:
         ax.axhline(switch - 0.5, color=_INK_2, ls="--", lw=0.8)
-        ax.text(span * 1.3, switch - 0.58, f"hospitalizations ↑   {JOIN_LABEL} ↓",
+        ax.text(span * 1.3, switch - 0.58, "counted as admissions ↑   counted as stays ↓",
                 ha="right", va="bottom", fontsize=7.5, color=_INK_2)
     ax.set_yticks(ys, [s["step"] for s in steps], fontsize=8, color=_INK)
     ax.invert_yaxis()

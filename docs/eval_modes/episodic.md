@@ -89,7 +89,7 @@ calibration `quantile_bins` arrays (4).
 
 ---
 
-## 3. `overall.json` — how good is the model, ignoring the cutoff?
+## 3. `overall.json` — how good is the model, ignoring the threshold?
 
 ### 3.1 `discrimination` — can it tell patients apart?
 
@@ -129,7 +129,7 @@ There is **no ECE** (it is defined on the equal-width bins that were removed) an
 
 ---
 
-## 4. `hospitalization_level.json` — what happens at a cutoff?
+## 4. `hospitalization_level.json` — what happens at a threshold?
 
 ### 4.1 `metadata`
 
@@ -147,12 +147,12 @@ There is **no ECE** (it is defined on the equal-width bins that were removed) an
 
 ### 4.2 `by_threshold` — 99 rows
 
-One row per cutoff from 0.01 to 0.99. The same grid at every site and for every
+One row per threshold from 0.01 to 0.99. The same grid at every site and for every
 task, so two sites' sweeps line up row-for-row and pool without interpolation.
 
 | key | meaning |
 |---|---|
-| `threshold` | the cutoff |
+| `threshold` | the decision threshold |
 | `is_clinical` | `true` on exactly one row — the shipped policy |
 | `n` | stays scored |
 | `tp`, `fp`, `fn`, `tn` | the 2×2, masked in pairs when small |
@@ -239,7 +239,7 @@ pick is the **green dotted** line.
 | "Does the model rank well?" | `overall.json` → `discrimination.auroc`, `discrimination.auprc` |
 | "Are the probabilities honest?" | `overall.json` → `calibration.slope` (want 1.0), `calibration.brier` |
 | "Is it worth deploying at all?" | `hospitalization_level.json` → the `is_clinical` row's `net_benefit` vs `net_benefit_treat_all` |
-| "What happens at our cutoff?" | that same `is_clinical` row |
+| "What happens at our threshold?" | that same `is_clinical` row |
 | "How many alerts per real case?" | that row → `nne` |
-| "Where would the data put the cutoff?" | `selected_thresholds` → the entry with `rule == "youden_j"` → `threshold` (and mind `in_sample`) |
+| "Where would the data put the threshold?" | `selected_thresholds` → the entry with `rule == "youden_j"` → `threshold` (and mind `in_sample`) |
 | "Does it treat groups equally?" | `fairness.subgroups` (ranking) + `fairness.parity` (flag rates) |

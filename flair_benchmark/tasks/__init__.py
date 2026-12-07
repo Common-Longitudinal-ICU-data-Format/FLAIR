@@ -2,7 +2,7 @@
 
 Each task module must expose:
     META: dict          # see docs/tasks for required keys
-    build(clif_config) -> pl.DataFrame
+    build(flair_config) -> pl.DataFrame
 
 META taxonomy fields (required, enum-validated):
     task_class       ∈ {outcome, deterioration, intervention, operational}

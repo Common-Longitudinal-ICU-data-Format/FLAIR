@@ -3,8 +3,9 @@
 #
 # For wide time-series data (vitals, labs, assessments, respiratory support) use
 # clifpy's ClifOrchestrator.create_wide_dataset directly — and filter its output
-# to `event_time <= feature_cutoff_dttm` yourself; clifpy applies no leakage guard.
-clif_config: clif_config.json              # the JSON clif config (site/data_dir/tz)
+# to `event_time <= prediction_dttm` yourself (prediction time is the data
+# boundary; nothing after it may be read). clifpy applies no leakage guard.
+flair_config: flair_config.yaml            # the site flair_config.yaml
 output_directory: ./output/features        # convention; --out overrides
 
 # Lightweight med event stream: raw dose + raw unit, NO unit-conversion ETL.
