@@ -70,6 +70,34 @@ def test_finalize_cohort_has_no_separate_cutoff_column():
     assert out["prediction_dttm"].to_list() == df["prediction_dttm"].to_list()
 
 
+@pytest.mark.parametrize("unit", ["one-per-stay", "one-per-window"])
+def test_finalize_cohort_row_order_is_fixed(unit):
+    """The same rows in any input order give the same cohort, row for row.
+
+    Upstream joins return rows in arbitrary order; a model fit on reordered rows
+    can differ, so an unsorted cohort made the baseline non-reproducible.
+    """
+    from flair_benchmark.tasks._finalize import finalize_cohort
+
+    df = pl.DataFrame({
+        "hospitalization_id": ["h3", "h1", "h2", "h1", "h3"],
+        "hospitalization_join_id": ["e3", "e1", "e2", "e1", "e3"],
+        "patient_id": ["p3", "p1", "p2", "p1", "p3"],
+        "prediction_dttm": [datetime(2020, 1, 3, 7), datetime(2020, 1, 2, 7),
+                            datetime(2020, 1, 1, 7), datetime(2020, 1, 1, 7),
+                            datetime(2020, 1, 4, 7)],
+    })
+    cols = ["hospitalization_id", "hospitalization_join_id", "prediction_dttm"]
+    meta = {"prediction_unit": unit}
+
+    ref = finalize_cohort(df, cols, meta)
+    for seed in range(5):
+        assert finalize_cohort(df.sample(fraction=1.0, shuffle=True, seed=seed),
+                               cols, meta).equals(ref)
+    keys = ref.select("hospitalization_join_id", "prediction_dttm").rows()
+    assert keys == sorted(keys)
+
+
 def test_at_least_one_live_task_acts_on_low_risk():
     """A shipped 'below' task is what keeps the below branches honest.
 
