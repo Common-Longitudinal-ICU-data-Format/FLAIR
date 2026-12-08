@@ -63,7 +63,7 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
 
   <h2>Label rule (Task T2 only)</h2>
   <p>
-    Let \(\texttt{disp}_i = \texttt{lower}(\texttt{strip}(\texttt{discharge\_category}_i))\).
+    Let \(\texttt{disp}_i = \texttt{lower}(\texttt{strip}(\mathtt{discharge\_category}_i))\).
     For \(d\) in the daily 07:00 decision grid \(D_i\):
   </p>
   \[ y_i(d) = \mathbb{1}\!\left[\,\texttt{disp}_i = \texttt{"long term care hospital (ltach)"}\,\right], \]
@@ -76,7 +76,7 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
         \(y_i(d)=0\).</li>
     <li><strong>Non-partition property:</strong> because T1 and T2 share the same
         unconditional cohort with non-overlapping predicates,
-        \(\texttt{label\_mortality}_i + \texttt{label\_ltach}_i \le 1\) but
+        \(\mathtt{label\_mortality}_i + \mathtt{label\_ltach}_i \le 1\) but
         <strong>not</strong> necessarily \(= 1\). A Home discharge is 0 in both; an
         Expired discharge is 1 in T1 / 0 in T2; an LTACH discharge is 0 in T1 / 1 in T2.</li>
   </ul>

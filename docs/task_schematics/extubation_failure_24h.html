@@ -85,13 +85,13 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
   <dl class="def">
     <dt>IMV start</dt>
     <dd>A device <code>imv</code> row at time \(t\) opens an episode iff no
-      contradicting non-IMV row falls in \((t,\, t + \texttt{INTUB\_WINDOW\_MIN}]\),
+      contradicting non-IMV row falls in \((t,\, t + \mathtt{INTUB\_WINDOW\_MIN}]\),
       with <strong>INTUB_WINDOW_MIN = 15 minutes</strong>.</dd>
     <dt>Episode close (true extubation)</dt>
     <dd>A row with a named off-ventilator device (<code>NIPPV</code>, <code>CPAP</code>,
       <code>High Flow NC</code>, <code>Face Mask</code>, <code>Nasal Cannula</code>,
       <code>Room Air</code>) at time \(t\) (while an episode is open) closes that episode iff
-      no contradicting IMV row falls in \((t,\, t + \texttt{EXTUB\_WINDOW\_MIN}]\),
+      no contradicting IMV row falls in \((t,\, t + \mathtt{EXTUB\_WINDOW\_MIN}]\),
       with <strong>EXTUB_WINDOW_MIN = 30 minutes</strong>.</dd>
     <dt>Trach sentinel</dt>
     <dd>A row with <code>tracheostomy = 1</code> (the CLIF flag, and only the flag)
@@ -133,11 +133,11 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
         \ \vee\ t_{\text{death}}^i \in [t_{\text{extub}}^i,\, t_{\text{extub}}^i + 24\text{h}] \right]. \]
     </dd>
     <dt>Observability end</dt>
-    <dd>\(t_{\text{obs\_end}}^i = \min(t_{\text{death}}^i,\, t_{\text{disch}}^i)\) (null death skipped; not a coalesce, since a patient-level death can post-date discharge).</dd>
+    <dd>\(t_{\mathrm{obs\_end}}^i = \min(t_{\text{death}}^i,\, t_{\text{disch}}^i)\) (null death skipped; not a coalesce, since a patient-level death can post-date discharge).</dd>
     <dt>Cohort retention</dt>
     <dd>
       Keep the row iff
-      \[ y_i = 1 \ \vee\ t_{\text{obs\_end}}^i \ge t_{\text{extub}}^i + 24\text{h}. \]
+      \[ y_i = 1 \ \vee\ t_{\mathrm{obs\_end}}^i \ge t_{\text{extub}}^i + 24\text{h}. \]
       A patient discharged alive less than 24h after extubation without reintubation
       has an <em>unobserved</em> outcome; treating it as \(y_i=0\) would inject
       positive-unlabeled bias.
@@ -248,7 +248,7 @@ flowchart TD
     <li>Join encounter-level \(t_{\text{death}}^i\) and \(t_{\text{disch}}^i\).</li>
     <li>Drop encounters whose death is recorded before the extubation.</li>
     <li>Drop comfort-care extubations (code status AND in effect at <code>prediction_dttm</code>).</li>
-    <li>Compute \(y_i = \texttt{\_reintub} \lor \texttt{\_died}\).</li>
+    <li>Compute \(y_i = \mathtt{\_reintub} \lor \mathtt{\_died}\).</li>
     <li>Drop unobservable outcomes (the diamond).</li>
     <li>Set <code>prediction_dttm =</code> \(t_{\text{extub}}^i - 5\text{min}\); carry \(t_{\text{extub}}^i\) as <code>extubation_dttm</code> so the lead is auditable from the cohort alone. <code>prediction_dttm</code> is the prediction time and the data boundary.</li>
     <li>Apply the train/test split (temporal; random 75/25 for <code>site="mimic"</code>), keyed on \(t_{\text{pred}}^i\); select <code>OUTPUT_COLS</code>; persist as parquet.</li>

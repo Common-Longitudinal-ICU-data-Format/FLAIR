@@ -69,8 +69,8 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
       bucket. L&amp;D, hospice, psych, rehab, and other map to <code>Other</code>.</dd>
     <dt>Consecutive-location merge</dt>
     <dd>Consecutive rows with an equivalent <code>std_location</code> are merged into
-      one group spanning \([\min(\texttt{in\_dttm}),\,
-      \max(\texttt{out\_dttm})]\). Back-to-back ICU rows form a single ICU stay, and
+      one group spanning \([\min(\mathtt{in\_dttm}),\,
+      \max(\mathtt{out\_dttm})]\). Back-to-back ICU rows form a single ICU stay, and
       Procedural, Radiology, and Dialysis count as one equivalent location, so a mixed
       allowed-gap trip becomes one group.</dd>
     <dt>Allowed-gap removal, then re-merge</dt>
@@ -96,12 +96,12 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
       group (<code>require_ward_return=True</code>, see above). Its start is
       <code>second_icu_start_time</code>.</dd>
     <dt>Prediction time</dt>
-    <dd>\(\text{prediction\_dttm}_i = t^{\text{ICU}_1,\text{end}}_i\) (decision made at first-ICU discharge).
+    <dd>\(\mathrm{prediction\_dttm}_i = t^{\text{ICU}_1,\text{end}}_i\) (decision made at first-ICU discharge).
       It is also the data boundary: all data at or before the first-ICU discharge may be used,
       nothing after it (no fixed lookback, no window columns).</dd>
     <dt>Label (label_icu_readmission_or_death; secondary label_icu_readmission)</dt>
-    <dd>\[ y_i = \mathbb{1}\!\left[\texttt{second\_icu\_start\_time}_i \neq \varnothing
-      \;\lor\; t^{\text{ICU}_1,\text{end}}_i < \texttt{death\_dttm}_i \le \texttt{discharge\_dttm}_i\right]. \]
+    <dd>\[ y_i = \mathbb{1}\!\left[\mathtt{second\_icu\_start\_time}_i \neq \varnothing
+      \;\lor\; t^{\text{ICU}_1,\text{end}}_i < \mathtt{death\_dttm}_i \le \mathtt{discharge\_dttm}_i\right]. \]
       Primary: ICU readmission <em>or</em> in-hospital death after ICU discharge, any time in
       the same hospitalization (Rojas 2018 window). A ward death is the same clinical failure
       (deterioration on the ward) seen in a patient not brought back, so it is an event, not an
