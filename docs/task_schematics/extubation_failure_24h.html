@@ -88,12 +88,14 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
       contradicting non-IMV row falls in \((t,\, t + \texttt{INTUB\_WINDOW\_MIN}]\),
       with <strong>INTUB_WINDOW_MIN = 15 minutes</strong>.</dd>
     <dt>Episode close (true extubation)</dt>
-    <dd>A non-IMV row at time \(t\) (while an episode is open) closes that episode iff
+    <dd>A row with a named off-ventilator device (<code>NIPPV</code>, <code>CPAP</code>,
+      <code>High Flow NC</code>, <code>Face Mask</code>, <code>Nasal Cannula</code>,
+      <code>Room Air</code>) at time \(t\) (while an episode is open) closes that episode iff
       no contradicting IMV row falls in \((t,\, t + \texttt{EXTUB\_WINDOW\_MIN}]\),
       with <strong>EXTUB_WINDOW_MIN = 30 minutes</strong>.</dd>
     <dt>Trach sentinel</dt>
-    <dd>A row with <code>device_category = "trach collar"</code> or
-      <code>tracheostomy = true</code> closes any open episode at its timestamp and
+    <dd>A row with <code>tracheostomy = 1</code> (the CLIF flag, and only the flag)
+      closes any open episode at its timestamp and
       halts further counting for the hospitalization. If the trach sentinel fires
       at or before the first IMV row, <code>is_pre_existing_trach = true</code>.</dd>
   </dl>
@@ -165,18 +167,20 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
       <tr><td><code>patient</code></td><td>—</td><td>demographics join; no category filter</td></tr>
       <tr><td><code>adt</code></td><td><code>location_category</code></td><td>{<code>"icu"</code>}</td></tr>
       <tr><td><code>respiratory_support</code></td><td><code>device_category</code>, <code>tracheostomy</code></td>
-        <td>{<code>"imv"</code>} classifies a row as IMV; any other value is non-IMV.
-            Trach sentinel: <code>device_category = "trach collar"</code> &or;
-            <code>tracheostomy = true</code>.</td></tr>
+        <td>{<code>"imv"</code>} is on the ventilator. {<code>"nippv"</code>, <code>"cpap"</code>,
+            <code>"high flow nc"</code>, <code>"face mask"</code>, <code>"nasal cannula"</code>,
+            <code>"room air"</code>} mean the tube is out. <code>"other"</code> and
+            <code>"trach collar"</code> rows are skipped.
+            Trach sentinel: <code>tracheostomy = 1</code>.</td></tr>
     </tbody>
   </table>
   <p>
-    <code>tracheostomy</code> is a <em>boolean</em>, not a category. The trach
-    sentinel fires when either the categorical <code>device_category</code> equals
-    <code>"trach collar"</code> OR the boolean <code>tracheostomy</code> is true. A
-    site that omits one signal can still detect tracheostomies via the other; sites
-    omitting both will silently include trach-decannulation events in the extubation
-    cohort.
+    <code>tracheostomy</code> is the CLIF 0/1 flag, not a category, and it is the
+    only signal for a tracheostomy. A table without the column stops the build. A
+    site with <code>"trach collar"</code> rows but no flag set gets a warning and a
+    footnote on the flow diagram. <code>"other"</code> rows are skipped because an
+    unknown device is not evidence of an extubation (CLIF-MIMIC files T-piece
+    breathing trials there).
   </p>
   <p><strong>Columns selected:</strong></p>
   <ul>
@@ -236,7 +240,7 @@ flowchart TD
     <li>Run <code>detect_imv_episodes(resp)</code> (consensus detector above).</li>
     <li>Filter to first episodes ending in a confirmed extubation: <code>episode_index = 1 ∧ episode_end_dttm ≠ ∅ ∧ ¬is_pre_existing_trach</code>.</li>
     <li>Drop first episodes shorter than <code>MIN_IMV_HOURS = 6</code>: <code>episode_end_dttm − episode_start_dttm ≥ 6h</code>, equivalently \(t_{\text{extub}}^i - t_{\text{intub}}^i \ge 6\text{h}\).</li>
-    <li>Drop trach-closed first episodes via <code>_drop_trach_closed</code>: any first episode whose <code>episode_end_dttm</code> coincides with a <code>trach collar</code> or <code>tracheostomy=true</code> row within ±1 minute (decannulation ≠ extubation).</li>
+    <li>Drop trach-closed first episodes via <code>_drop_trach_closed</code>: any first episode whose <code>episode_end_dttm</code> coincides with a <code>tracheostomy = 1</code> row within ±1 minute (decannulation ≠ extubation).</li>
     <li>Extract second-episode starts as \(t_{\text{reint}}^i\) = <code>episode_start_dttm</code> where <code>episode_index = 2</code> (left join; null if none).</li>
     <li>Join encounter-level \(t_{\text{death}}^i\) and \(t_{\text{disch}}^i\).</li>
     <li>Drop comfort-care extubations (code status AND in effect at <code>prediction_dttm</code>).</li>

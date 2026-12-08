@@ -271,58 +271,84 @@ def compute_readmission_timing(
 # an intubation or an extubation. So every transition is confirmed against a
 # FORWARD CONSENSUS WINDOW:
 #
-#   - an IMV start counts only if IMV persists for INTUB_WINDOW_MIN
-#   - an extubation closes an episode only if non-IMV persists for EXTUB_WINDOW_MIN
+#   - an IMV start counts only if no tube-out row follows within INTUB_WINDOW_MIN
+#   - an extubation closes an episode only if no IMV row follows within
+#     EXTUB_WINDOW_MIN. Known cost: a real reintubation inside that window is
+#     not seen as one (the episode simply continues).
 #
-# A trach sentinel — device_category == 'trach collar' OR tracheostomy == True —
-# closes any open episode and stops further counting for that hospitalization.
-# If the trach fires before any IMV row, the patient is flagged as a pre-existing
-# trach.
+# What each row means:
+#   - device_category IMV                      on the ventilator
+#   - device_category in TUBE_IS_OUT           the tube is out
+#   - "Other", or Trach Collar without the     skipped: not evidence either way
+#     tracheostomy flag                        (a T-piece trial keeps the tube in)
+#   - tracheostomy flag = 1 (any device)       tracheostomy
+#
+# A tracheostomy row closes any open episode and stops further counting for that
+# hospitalization. If it comes before any IMV row, the patient is flagged as a
+# pre-existing trach.
 # ===========================================================================
 
 INTUB_WINDOW_MIN_DEFAULT = 15
 EXTUB_WINDOW_MIN_DEFAULT = 30
+
+# What one respiratory row says about the airway.
+_OFF, _IMV, _SKIP_UNKNOWN, _SKIP_COLLAR = 0, 1, 2, 3
+
+# CLIF 2.1 device categories (lowercased) that mean the tube is out. "other"
+# is absent on purpose: an unknown device is not evidence of an extubation
+# (CLIF-MIMIC files T-piece breathing trials there). "trach collar" is absent
+# too: a tracheostomy is the `tracheostomy` flag, see is_tracheostomy.
+TUBE_IS_OUT = frozenset({"nippv", "cpap", "high flow nc", "face mask",
+                         "nasal cannula", "room air"})
 
 _EPISODE_COLUMNS = {
     "episode_index": pl.Int32,
     "episode_start_dttm": pl.Datetime,
     "episode_end_dttm": pl.Datetime,
     "is_pre_existing_trach": pl.Boolean,
+    # Audit of the FIRST ventilation, the same value on every row of the
+    # hospitalization. The extubation task reports them as encounter counts.
+    "skipped_unknown_device": pl.Boolean,   # an "Other" row was skipped
+    "skipped_trach_collar": pl.Boolean,     # a Trach Collar row without the flag
+    "extubation_cancelled": pl.Boolean,     # off the ventilator, back on within the window
 }
 
 
-def report_t_piece_as_trach_collar(resp: pl.DataFrame) -> None:
-    """Warn, and footnote the flow diagram, when T-piece rows are filed as
-    Trach Collar without the tracheostomy flag.
+def is_tracheostomy(resp: pl.DataFrame) -> pl.Expr:
+    """True where the CLIF `tracheostomy` flag is 1. That flag alone marks a
+    tracheostomy: no device category and no device name is read.
 
-    `detect_imv_episodes` reads device_category "Trach Collar" as a
-    tracheostomy. The CLIF 2.1 mCIDE CSV lists "T-Piece" as an example of Trach
-    Collar, but a T-piece on an endotracheal tube is a spontaneous breathing
-    trial. A site that followed the CSV would have those patients excluded as
-    tracheostomy. (CLIF-MIMIC files T-piece under Other; CLIF 3.0 gives it its
-    own category.) Nothing changes in the cohort here: this only reports it.
+    The column is required by CLIF 2.1. Without it a tracheostomy patient
+    coming off the ventilator would be counted as an extubation, so a table
+    that lacks it stops the build.
+    """
+    if "tracheostomy" not in resp.columns:
+        raise ValueError(
+            "respiratory_support has no `tracheostomy` column. CLIF 2.1 requires "
+            "it, and it is the only way a tracheostomy is identified.")
+    return pl.col("tracheostomy").cast(pl.Int8, strict=False).fill_null(0) == 1
+
+
+def report_trach_flag_unused(resp: pl.DataFrame) -> None:
+    """Warn, and footnote the flow diagram, when Trach Collar rows exist but the
+    tracheostomy flag is never 1.
+
+    That pattern means the site does not fill the flag, so tracheostomy
+    patients cannot be identified and may be counted as extubations.
     """
     import warnings
 
-    if not {"device_name", "device_category"} <= set(resp.columns):
-        return
-    flagged = (pl.col("tracheostomy").cast(pl.Int8, strict=False).fill_null(0) == 1
-               if "tracheostomy" in resp.columns else pl.lit(False))
-    hit = resp.filter(
-        pl.col("device_name").cast(pl.Utf8).str.contains(r"(?i)\bt[- ]?piece")
-        & (norm_category("device_category") == "trach collar")
-        & ~flagged
-    ).height
-    if not hit:
+    flagged = resp.select(is_tracheostomy(resp).any()).item()
+    collar = resp.select((norm_category("device_category") == "trach collar").any()).item()
+    if flagged or not collar:
         return
     from flair_benchmark.cohort import strobe
     warnings.warn(
-        "respiratory_support has T-piece rows filed as Trach Collar with "
-        "tracheostomy = 0. They are read as a tracheostomy, so those encounters "
-        "are excluded from the extubation task. Review the device mapping.",
-        stacklevel=2)
-    strobe.note("T-piece records are filed as tracheostomy collar at this site and "
-                "were read as a tracheostomy.")
+        "respiratory_support has Trach Collar rows but the tracheostomy flag is "
+        "never 1. Tracheostomy patients cannot be identified at this site; fill "
+        "the CLIF `tracheostomy` column.", stacklevel=2)
+    strobe.note("Tracheostomy collar is recorded at this site but the tracheostomy "
+                "flag is never set; tracheostomy patients could not be identified.")
 
 
 def _empty_episodes_frame(resp: pl.DataFrame) -> pl.DataFrame:
@@ -338,8 +364,8 @@ def detect_imv_episodes(
     """Return one row per confirmed IMV episode per hospitalization.
 
     Input: a RespiratorySupport-shaped DataFrame with columns
-      hospitalization_id, recorded_dttm, device_category
-    and optionally `tracheostomy` (bool). Other columns are ignored.
+      hospitalization_id, recorded_dttm, device_category, tracheostomy
+    (the CLIF 0/1 flag; required). Other columns are ignored.
 
     Output columns:
       hospitalization_id      : str
@@ -349,27 +375,28 @@ def detect_imv_episodes(
                                 the record (a trach closes it at the trach time)
       is_pre_existing_trach   : bool, hospitalization-level so it is the same
                                 value on every episode of that hospitalization
+      skipped_unknown_device, skipped_trach_collar, extubation_cancelled
+                              : bool, what happened during the FIRST ventilation
+                                (see _EPISODE_COLUMNS)
     """
     if resp.height == 0:
         return _empty_episodes_frame(resp)
-
-    has_trach_col = "tracheostomy" in resp.columns
 
     base = resp.select([
         "hospitalization_id",
         "recorded_dttm",
         norm_category("device_category").alias("_dev_lc"),
-        *([pl.col("tracheostomy").cast(pl.Boolean).fill_null(False)]
-          if has_trach_col else [pl.lit(False).alias("tracheostomy")]),
+        is_tracheostomy(resp).alias("_is_trach"),
     ])
 
-    base = base.with_columns([
-        (pl.col("_dev_lc") == "imv").cast(pl.Int8).alias("_is_imv"),
-        (
-            (pl.col("_dev_lc") == "trach collar")
-            | pl.col("tracheostomy")
-        ).alias("_is_trach"),
-    ]).filter(
+    # Every row is one of: on the ventilator, tube out, or skipped.
+    base = base.with_columns(
+        pl.when(pl.col("_dev_lc") == "imv").then(_IMV)
+        .when(pl.col("_dev_lc").is_in(list(TUBE_IS_OUT))).then(_OFF)
+        .when(pl.col("_dev_lc") == "trach collar").then(_SKIP_COLLAR)
+        .otherwise(_SKIP_UNKNOWN)
+        .cast(pl.Int8).alias("_kind")
+    ).filter(
         pl.col("recorded_dttm").is_not_null()
         & (pl.col("_dev_lc").is_not_null() | pl.col("_is_trach"))
     ).sort(["hospitalization_id", "recorded_dttm"])
@@ -379,13 +406,13 @@ def detect_imv_episodes(
 
     episode_rows: list[dict] = []
     for (hosp_id,), grp in base.group_by("hospitalization_id", maintain_order=True):
-        rows = grp.select(["recorded_dttm", "_is_imv", "_is_trach"]).rows()
+        rows = grp.select(["recorded_dttm", "_kind", "_is_trach"]).rows()
         times = [r[0] for r in rows]
-        imvs = [r[1] for r in rows]
+        kinds = [r[1] for r in rows]
         trachs = [r[2] for r in rows]
         n = len(rows)
 
-        first_imv_idx = next((i for i, v in enumerate(imvs) if v == 1), None)
+        first_imv_idx = next((i for i, k in enumerate(kinds) if k == _IMV), None)
         first_trach_idx = next((i for i, v in enumerate(trachs) if v), None)
         # <=, not <: one row can be both IMV and trach (a trached patient
         # ventilated through the trach). The loop below breaks on the trach
@@ -399,6 +426,8 @@ def detect_imv_episodes(
 
         episodes: list[tuple] = []  # (start_dttm, end_dttm | None)
         current_start: object = None
+        audit = {"skipped_unknown_device": False, "skipped_trach_collar": False,
+                 "extubation_cancelled": False}
 
         for i in range(n):
             if trachs[i]:
@@ -410,36 +439,46 @@ def detect_imv_episodes(
                 break
 
             t = times[i]
-            imv = imvs[i]
+            kind = kinds[i]
+            first_ventilation = current_start is not None and not episodes
 
-            if current_start is None and imv == 1:
-                # Candidate intubation — open the episode only if no non-IMV row
+            if kind in (_SKIP_UNKNOWN, _SKIP_COLLAR):
+                # Not evidence either way: the tube may still be in.
+                if first_ventilation:
+                    audit["skipped_unknown_device" if kind == _SKIP_UNKNOWN
+                          else "skipped_trach_collar"] = True
+                continue
+
+            if current_start is None and kind == _IMV:
+                # Candidate intubation — open the episode only if no tube-out row
                 # contradicts it inside the consensus window.
                 deadline = t + intub_win
                 contradicted = False
                 j = i + 1
                 while j < n and times[j] <= deadline:
-                    if imvs[j] == 0:
+                    if kinds[j] == _OFF:
                         contradicted = True
                         break
                     j += 1
                 if not contradicted:
                     current_start = t
 
-            elif current_start is not None and imv == 0:
+            elif current_start is not None and kind == _OFF:
                 # Candidate extubation — close the episode only if no IMV row
                 # contradicts it inside the consensus window.
                 deadline = t + extub_win
                 contradicted = False
                 j = i + 1
                 while j < n and times[j] <= deadline:
-                    if imvs[j] == 1:
+                    if kinds[j] == _IMV:
                         contradicted = True
                         break
                     j += 1
                 if not contradicted:
                     episodes.append((current_start, t))
                     current_start = None
+                elif first_ventilation:
+                    audit["extubation_cancelled"] = True
 
         if current_start is not None:
             episodes.append((current_start, None))  # still on IMV at end of record
@@ -451,6 +490,7 @@ def detect_imv_episodes(
                 "episode_start_dttm": start,
                 "episode_end_dttm": end,
                 "is_pre_existing_trach": pre_existing_trach,
+                **audit,
             })
 
         # Pre-existing trach with no IMV episodes: emit a sentinel row so callers
@@ -462,6 +502,7 @@ def detect_imv_episodes(
                 "episode_start_dttm": None,
                 "episode_end_dttm": None,
                 "is_pre_existing_trach": True,
+                **dict.fromkeys(audit, False),
             })
 
     if not episode_rows:

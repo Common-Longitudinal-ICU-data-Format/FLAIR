@@ -345,7 +345,10 @@ def assign_split(cohort: pl.DataFrame, site: str, *,
                          "dealt per stitched encounter (attach_join_id first).")
     if bool(site) and site.lower() == "mimic":
         # No fallback to the encounter: that would silently restore the leak.
-        if "patient_id" not in cohort.columns or cohort["patient_id"].null_count():
+        # A null, empty or all-space id is not a patient.
+        if "patient_id" not in cohort.columns or cohort.select(
+                (pl.col("patient_id").cast(pl.Utf8).str.strip_chars().fill_null("") == "")
+                .any()).item():
             raise ValueError(
                 "assign_split(site='mimic') splits by patient and needs a non-null "
                 "patient_id on every row; this cohort has none or has blanks.")

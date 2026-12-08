@@ -41,6 +41,7 @@ _KEYS = {"hospitalization_id": "hospitalizations",
 _outcomes: list[dict] = []
 _split: dict = {}
 _notes: list[str] = []
+_counts: list[dict] = []
 
 
 def reset() -> None:
@@ -48,12 +49,20 @@ def reset() -> None:
     _outcomes.clear()
     _split.clear()
     _notes.clear()
+    _counts.clear()
 
 
 def note(text: str) -> None:
     """Add a footnote to the cohort flow diagram (e.g. code-status coverage).
     The caller is responsible for small-cell suppression inside `text`."""
     _notes.append(text)
+
+
+def count(label: str, n_encounters: int) -> int | str:
+    """Record a side count for table1["flow"]["counts"] (not a cohort step) and
+    return it in publishable form: a count below 10 comes back as "<10"."""
+    _counts.append({"label": label, "n_encounters": n_encounters})
+    return _pub(n_encounters)
 
 
 def record(df: pl.DataFrame, step: str, *,
@@ -210,5 +219,7 @@ def flow(*, suppressed: bool = True) -> dict:
                 [_split["train"][key], _split["test"][key]])
         split["test"]["n_patients_also_in_train"] = _pub(
             _split["test"]["n_patients_also_in_train"])
+    pub = _pub if suppressed else (lambda n: n)
     return {"outcomes": outcomes(suppressed=suppressed), "split": split,
-            "notes": list(_notes)}
+            "notes": list(_notes),
+            "counts": [{**c, "n_encounters": pub(c["n_encounters"])} for c in _counts]}

@@ -72,7 +72,8 @@ def point_in_time(events: pl.DataFrame | pl.LazyFrame,
     # one would merge two rows and hand the earlier row the later row's events.
     ids = rows.lazy().select(
         pl.len().alias("n"), pl.col("prediction_id").n_unique().alias("unique"),
-        pl.col("prediction_id").null_count().alias("blank")).collect().row(0, named=True)
+        (pl.col("prediction_id").cast(pl.Utf8).str.strip_chars().fill_null("") == "")
+        .sum().alias("blank")).collect().row(0, named=True)
     if ids["blank"] or ids["unique"] != ids["n"]:
         raise ValueError(
             f"point_in_time needs one non-null prediction_id per row: {ids['n']} rows, "

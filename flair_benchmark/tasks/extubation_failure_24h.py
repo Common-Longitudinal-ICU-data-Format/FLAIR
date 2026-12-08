@@ -83,9 +83,11 @@ Two distinct timestamps, do not conflate them:
 
 Episode detection uses the consensus-window state machine in
 cohort.events.detect_imv_episodes:
-  - IMV start counts only if IMV persists >= 15 min
-  - Extubation closes the episode only if non-IMV persists >= 30 min
-  - A trach sentinel closes any open episode and stops further counting
+  - IMV start counts only if no tube-out row follows within 15 min
+  - Extubation: a named off-ventilator device (events.TUBE_IS_OUT) with no IMV
+    row in the next 30 min. "Other" and Trach Collar rows are skipped.
+  - A tracheostomy (the CLIF flag = 1, nothing else) closes any open episode
+    and stops further counting
 These windows filter transient mis-classified RespiratorySupport rows. They are
 artifact filters, NOT a cohort criterion — the cohort floor is MIN_IMV_HOURS.
 
@@ -116,7 +118,6 @@ import polars as pl
 from flair_benchmark.cohort.clif import (
     base_icu_cohort,
     load_respiratory_support,
-    norm_category,
     read_flair_config,
 )
 from flair_benchmark.cohort.code_status import (
@@ -125,7 +126,12 @@ from flair_benchmark.cohort.code_status import (
     note_code_status_coverage,
 )
 from flair_benchmark.cohort.encounter import as_encounter_keyed, encounter_attributes
-from flair_benchmark.cohort.events import detect_imv_episodes, report_t_piece_as_trach_collar
+from flair_benchmark.cohort.events import (
+    EXTUB_WINDOW_MIN_DEFAULT,
+    detect_imv_episodes,
+    is_tracheostomy,
+    report_trach_flag_unused,
+)
 from flair_benchmark.cohort.stitch import (
     JOIN_ID,
     assign_split,
@@ -133,7 +139,7 @@ from flair_benchmark.cohort.stitch import (
     members_of_joins,
     split_rule,
 )
-from flair_benchmark.cohort.strobe import outcome, record, split_summary
+from flair_benchmark.cohort.strobe import count, note, outcome, record, split_summary
 from flair_benchmark.tasks._finalize import finalize_cohort
 
 HORIZON_HOURS = 24
@@ -227,6 +233,32 @@ OUTPUT_COLS = [
 ]
 
 
+def _note_skipped_rows(episodes: pl.DataFrame) -> None:
+    """Report, as encounter counts, what the detector set aside while finding
+    the first extubation. These three choices decide who is in the cohort and
+    when the extubation is timed, so every site's diagram states their size.
+    """
+    first = episodes.filter(pl.col("episode_index") == 1)
+    shown = {
+        key: count(label, int(first[key].sum()))
+        for key, label in (
+            ("skipped_unknown_device",
+             "First ventilation: a row with an unknown device (Other) was skipped"),
+            ("skipped_trach_collar",
+             "First ventilation: a Trach Collar row without the tracheostomy flag was skipped"),
+            ("extubation_cancelled",
+             f"First ventilation: off the ventilator, back on within {EXTUB_WINDOW_MIN_DEFAULT} min"),
+        )
+    }
+    if any(v != 0 for v in shown.values()):
+        note("Finding the extubation: unknown-device rows were skipped in "
+             f"{shown['skipped_unknown_device']} encounters and tracheostomy-collar rows "
+             f"without the tracheostomy flag in {shown['skipped_trach_collar']}; an "
+             "off-ventilator row followed by ventilation within "
+             f"{EXTUB_WINDOW_MIN_DEFAULT} minutes was not counted as an extubation in "
+             f"{shown['extubation_cancelled']}.")
+
+
 def build(flair_config: str) -> pl.DataFrame:
     cfg = read_flair_config(flair_config)
     cohort, _adt = base_icu_cohort(cfg)
@@ -239,7 +271,7 @@ def build(flair_config: str) -> pl.DataFrame:
     # a reintubation in the sibling stay simply would not exist.
     hosp_ids = members_of_joins(idx, cohort[JOIN_ID].cast(pl.Utf8).unique().to_list())
     resp = load_respiratory_support(cfg, hospitalization_ids=hosp_ids)
-    report_t_piece_as_trach_collar(resp)
+    report_trach_flag_unused(resp)
 
     # Encounter grain: relabel respiratory support to the stitched encounter so
     # ventilation episodes (and a reintubation in a later member hospitalization)
@@ -258,6 +290,7 @@ def build(flair_config: str) -> pl.DataFrame:
                         .unique(JOIN_ID), on=JOIN_ID, how="left"))
     record(ventilated, FLOW["ventilated"], reason=FLOW["x_not_ventilated"],
            box=FLOW["ventilated"])
+    _note_skipped_rows(episodes)
 
     # Every reason the first ventilation did not end in a planned extubation sits
     # together, so the diagram shows them as one exclusion box.
@@ -374,7 +407,7 @@ def build(flair_config: str) -> pl.DataFrame:
 
     # prediction_dttm sits PREDICTION_LEAD_MINUTES before the extubation and is
     # the data boundary. The lead IS the leakage guard: episode_end_dttm is the
-    # first non-IMV respiratory_support row (cohort.events.detect_imv_episodes),
+    # first tube-out respiratory_support row (cohort.events.detect_imv_episodes),
     # the row that ANNOUNCES the extubation, and anyone pulling
     # respiratory_support via clifpy's create_wide_dataset or otherwise gets no
     # automatic guard. Moving prediction_dttm 5 min back puts that row on the far
@@ -394,21 +427,9 @@ def _drop_trach_closed(first_ext: pl.DataFrame,
     if first_ext.height == 0:
         return first_ext
 
-    has_trach_col = "tracheostomy" in resp.columns
-    trach_rows = (
-        resp.select([
-            "hospitalization_id",
-            "recorded_dttm",
-            norm_category("device_category").alias("_dev_lc"),
-            *([pl.col("tracheostomy").cast(pl.Boolean).fill_null(False)]
-              if has_trach_col else [pl.lit(False).alias("tracheostomy")]),
-        ])
-        .filter(
-            (pl.col("_dev_lc") == "trach collar")
-            | pl.col("tracheostomy")
-        )
-        .select(["hospitalization_id", "recorded_dttm"])
-    )
+    # A tracheostomy is the CLIF flag, and only the flag.
+    trach_rows = (resp.filter(is_tracheostomy(resp))
+                  .select(["hospitalization_id", "recorded_dttm"]))
 
     if trach_rows.height == 0:
         return first_ext

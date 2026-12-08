@@ -158,18 +158,18 @@ def test_locations_are_matched_whatever_the_letter_case(icu, ward):
     assert out["second_icu_start_time"].to_list() == [_t(5)]
 
 
-@pytest.mark.parametrize("imv,collar", [("IMV", "Trach Collar"), ("imv", "trach collar"),
-                                        (" IMV ", " TRACH COLLAR ")])
-def test_ventilation_devices_are_matched_whatever_the_letter_case(imv, collar):
+@pytest.mark.parametrize("imv,cannula", [("IMV", "Nasal Cannula"), ("imv", "nasal cannula"),
+                                         (" IMV ", " NASAL CANNULA ")])
+def test_ventilation_devices_are_matched_whatever_the_letter_case(imv, cannula):
     resp = pl.DataFrame({
         "hospitalization_id": ["h"] * 3,
         "recorded_dttm": [_t(1), _t(1, 6), _t(2)],
-        "device_category": [imv, imv, collar],
+        "device_category": [imv, imv, cannula],
         "tracheostomy": [0, 0, 0],
     })
     out = detect_imv_episodes(resp)
     assert out["episode_start_dttm"].to_list() == [_t(1)]
-    assert out["is_pre_existing_trach"].to_list() == [False]
+    assert out["episode_end_dttm"].to_list() == [_t(2)]
 
 
 # ---------------------------------------------------------------------------
@@ -228,39 +228,3 @@ def test_comfort_care_named_but_not_coded_AND_is_reported(monkeypatch):
     with pytest.warns(UserWarning, match="comfort care.*not.*AND"):
         cs.load_code_status({}, ["p1", "p2", "p3"])
     assert any("comfort care" in n for n in strobe.flow()["notes"])
-
-
-# ---------------------------------------------------------------------------
-# T-piece filed as a tracheostomy collar
-# ---------------------------------------------------------------------------
-
-
-def test_a_t_piece_filed_as_trach_collar_is_reported():
-    """The 2.1 CSV lists 'T-Piece' as an example of 'Trach Collar'. A T-piece on
-    an endotracheal tube is a breathing trial, not a tracheostomy, but the
-    extubation task reads Trach Collar as a tracheostomy. Say so."""
-    from flair_benchmark.cohort import strobe
-    from flair_benchmark.cohort.events import report_t_piece_as_trach_collar
-
-    resp = pl.DataFrame({
-        "hospitalization_id": ["h", "h", "h"],
-        "recorded_dttm": [_t(1), _t(2), _t(3)],
-        "device_name": ["Ventilator", "T-Piece", "Trach mask"],
-        "device_category": ["IMV", "Trach Collar", "Trach Collar"],
-        "tracheostomy": [0, 0, 1],
-    })
-    strobe.reset()
-    with pytest.warns(UserWarning, match="T-piece.*Trach Collar"):
-        report_t_piece_as_trach_collar(resp)
-    assert any("T-piece" in n for n in strobe.flow()["notes"])
-
-
-def test_no_t_piece_report_when_the_tracheostomy_flag_is_set():
-    from flair_benchmark.cohort.events import report_t_piece_as_trach_collar
-
-    resp = pl.DataFrame({"device_name": ["T-Piece"], "device_category": ["Trach Collar"],
-                         "tracheostomy": [1]})
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        report_t_piece_as_trach_collar(resp)
-

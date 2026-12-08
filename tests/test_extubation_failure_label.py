@@ -21,8 +21,16 @@ def _no_code_status(monkeypatch):
                             "code_status_category": pl.Utf8}))
 
 
+def _audited(episodes: pl.DataFrame) -> pl.DataFrame:
+    """Stubbed episodes with the detector's audit columns (nothing skipped
+    unless the stub says so)."""
+    return episodes.with_columns(
+        pl.lit(False).alias(c) for c in ("skipped_unknown_device", "skipped_trach_collar",
+                                         "extubation_cancelled") if c not in episodes.columns)
+
+
 def _build_cases(monkeypatch, cases: dict, code_status: dict | None = None,
-                 sentinel_only: tuple = ()):
+                 sentinel_only: tuple = (), skipped_unknown: tuple = ()):
     """cases: join_id -> (death, discharge, reintubation_start | None).
 
     Every case has one 50 h ventilation episode ending (extubation) at _dt(1, 10).
@@ -54,6 +62,7 @@ def _build_cases(monkeypatch, cases: dict, code_status: dict | None = None,
     resp = pl.DataFrame({"hospitalization_id": hosp_ids,
                          "hospitalization_join_id": join_ids,
                          "device_category": ["nasal cannula"] * len(join_ids),
+                         "tracheostomy": [0] * len(join_ids),
                          "recorded_dttm": [_dt(1, 10)] * len(join_ids)})
     rows = []
     for j, (_d, _dc, reint) in cases.items():
@@ -71,12 +80,14 @@ def _build_cases(monkeypatch, cases: dict, code_status: dict | None = None,
                      "is_pre_existing_trach": True})
     episodes = pl.DataFrame(rows, schema_overrides={
         "episode_start_dttm": pl.Datetime("us"), "episode_end_dttm": pl.Datetime("us")})
+    episodes = episodes.with_columns(
+        pl.col("hospitalization_id").is_in(list(skipped_unknown)).alias("skipped_unknown_device"))
 
     monkeypatch.setattr(t3, "read_flair_config", lambda _: {"site": "test"})
     monkeypatch.setattr(t3, "base_icu_cohort", lambda _: (cohort, pl.DataFrame()))
     monkeypatch.setattr(t3, "load_or_build_encounter_index", lambda *_: idx)
     monkeypatch.setattr(t3, "load_respiratory_support", lambda *_a, **_k: resp)
-    monkeypatch.setattr(t3, "detect_imv_episodes", lambda _: episodes)
+    monkeypatch.setattr(t3, "detect_imv_episodes", lambda _: _audited(episodes))
     monkeypatch.setattr(t3, "encounter_attributes", lambda *_: attrs)
     if code_status is not None:
         cs = pl.DataFrame([{"patient_id": f"p_{j}", "start_dttm": t,
@@ -190,6 +201,7 @@ def test_t3_label_window_is_anchored_at_the_extubation_not_the_prediction(monkey
             "hospitalization_id": hosp_ids,
             "hospitalization_join_id": join_ids,
             "device_category": ["nasal cannula"] * 2,
+            "tracheostomy": [0] * 2,
             "recorded_dttm": [ext] * 2,
         }
     )
@@ -220,7 +232,7 @@ def test_t3_label_window_is_anchored_at_the_extubation_not_the_prediction(monkey
     monkeypatch.setattr(t3, "base_icu_cohort", lambda _: (cohort, pl.DataFrame()))
     monkeypatch.setattr(t3, "load_or_build_encounter_index", lambda *_: idx)
     monkeypatch.setattr(t3, "load_respiratory_support", lambda *_a, **_k: resp)
-    monkeypatch.setattr(t3, "detect_imv_episodes", lambda _: episodes)
+    monkeypatch.setattr(t3, "detect_imv_episodes", lambda _: _audited(episodes))
     monkeypatch.setattr(t3, "encounter_attributes", lambda *_: attrs)
 
     out = t3.build("unused.json")
@@ -282,6 +294,7 @@ def test_t3_post_discharge_death_does_not_defeat_censoring(monkeypatch):
             "hospitalization_id": hosp_ids,
             "hospitalization_join_id": join_ids,
             "device_category": ["nasal cannula"] * 2,
+            "tracheostomy": [0] * 2,
             "recorded_dttm": [_dt(1, 10)] * 2,
         }
     )
@@ -303,7 +316,7 @@ def test_t3_post_discharge_death_does_not_defeat_censoring(monkeypatch):
     monkeypatch.setattr(t3, "base_icu_cohort", lambda _: (cohort, pl.DataFrame()))
     monkeypatch.setattr(t3, "load_or_build_encounter_index", lambda *_: idx)
     monkeypatch.setattr(t3, "load_respiratory_support", lambda *_a, **_k: resp)
-    monkeypatch.setattr(t3, "detect_imv_episodes", lambda _: episodes)
+    monkeypatch.setattr(t3, "detect_imv_episodes", lambda _: _audited(episodes))
     monkeypatch.setattr(t3, "encounter_attributes", lambda *_: attrs)
 
     out = t3.build("unused.json")
@@ -361,6 +374,7 @@ def test_t3_drops_imv_episodes_shorter_than_min_imv_hours(monkeypatch):
             "hospitalization_id": hosp_ids,
             "hospitalization_join_id": join_ids,
             "device_category": ["nasal cannula"] * 2,
+            "tracheostomy": [0] * 2,
             "recorded_dttm": [_dt(1, 10)] * 2,
         }
     )
@@ -389,7 +403,7 @@ def test_t3_drops_imv_episodes_shorter_than_min_imv_hours(monkeypatch):
     monkeypatch.setattr(t3, "base_icu_cohort", lambda _: (cohort, pl.DataFrame()))
     monkeypatch.setattr(t3, "load_or_build_encounter_index", lambda *_: idx)
     monkeypatch.setattr(t3, "load_respiratory_support", lambda *_a, **_k: resp)
-    monkeypatch.setattr(t3, "detect_imv_episodes", lambda _: episodes)
+    monkeypatch.setattr(t3, "detect_imv_episodes", lambda _: _audited(episodes))
     monkeypatch.setattr(t3, "encounter_attributes", lambda *_: attrs)
 
     out = t3.build("unused.json")
@@ -436,3 +450,20 @@ def test_t3_death_charted_at_the_extubation_time_is_a_failure(monkeypatch):
     failure, not an 'outcome not observable' exclusion."""
     out, _ = _build_cases(monkeypatch, {"e_same_minute": (_dt(1, 10), _dt(1, 10), None)})
     assert out[t3.META["label_column"]].to_list() == [1]
+
+
+def test_t3_reports_how_many_encounters_had_skipped_device_rows(monkeypatch):
+    """Skipping unknown-device rows changes who is in the cohort. Its size is
+    stated on the diagram and in table1.json, masked below 10."""
+    from flair_benchmark.cohort import strobe
+
+    _build_cases(monkeypatch, CASES, skipped_unknown=("e_ok", "e_reint"))
+    flow = strobe.flow()
+    by_label = {c["label"]: c["n_encounters"] for c in flow["counts"]}
+    assert by_label["First ventilation: a row with an unknown device (Other) was skipped"] == "<10"
+    assert by_label["First ventilation: a Trach Collar row without the tracheostomy flag "
+                    "was skipped"] == 0
+    assert strobe.flow(suppressed=False)["counts"][0]["n_encounters"] == 2
+    (line,) = [n for n in flow["notes"] if n.startswith("Finding the extubation")]
+    assert "skipped in <10 encounters" in line
+

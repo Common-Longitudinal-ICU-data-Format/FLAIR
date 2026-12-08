@@ -158,7 +158,7 @@ snapshot_path: ./sitename_flair_v0.0.1
 - `output/<site>_flair_phi/icu_daily_mortality/cohort.parquet` — one row per prediction point. **PHI: stays at the site.**
 - `output/<site>_flair_non_phi_for_upload/icu_daily_mortality/` — safe to share:
   - `table1.json` — aggregate cohort characteristics; `attrition` (STROBE counts after each inclusion/exclusion step); and `metadata.cohort_sha256` / `train_cohort_sha256` / `test_cohort_sha256` (SHA-256 over `hospitalization_join_id, prediction_dttm, label, split`, sorted by join id + prediction time)
-  - `strobe.png` / `strobe_attrition.png` — the STROBE flow diagram and per-step attrition chart
+  - `strobe.pdf` / `strobe.svg` / `strobe.png` — the cohort flow (CONSORT) diagram, drawn from the recorded cohort steps; `strobe_attrition.png` — the per-step attrition chart. How to read and check them: [`docs/consort/README.md`](docs/consort/README.md)
 
 **5. Train your model, your way**
 

@@ -111,7 +111,8 @@ loudly by `features/_scope.py`.
 
 There is no separate cutoff column. A task whose natural event time would leak the
 outcome moves the prediction time itself:
-`extubation_failure_24h` anchors on the first non-IMV respiratory-support row —
+`extubation_failure_24h` anchors on the first respiratory-support row with a named
+off-ventilator device (not `Other`, not `Trach Collar`) —
 the row that *announces* the extubation — and sets `prediction_dttm = extubation_dttm − 5 min`,
 so the data boundary sits 5 min before it. The 5-min lead is the leakage guard and also makes the row a
 real decision (the tube is still in when the model is asked). The label window is

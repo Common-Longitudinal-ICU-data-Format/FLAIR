@@ -382,3 +382,15 @@ def test_split_requires_encounter_key():
     })
     with pytest.raises(ValueError, match="hospitalization_join_id"):
         assign_split(cohort, "mimic")
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_mimic_split_refuses_an_empty_patient_id(blank):
+    """An empty string is not a patient. Hashing it would put every unidentified
+    patient in one group and call that a patient-level split."""
+    df = _two_encounters_per_patient().with_columns(
+        pl.when(pl.col("patient_id") == "P0").then(pl.lit(blank))
+        .otherwise(pl.col("patient_id")).alias("patient_id"))
+    with pytest.raises(ValueError, match="patient_id"):
+        assign_split(df, "mimic")
+

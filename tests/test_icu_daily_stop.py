@@ -341,12 +341,14 @@ def _resp(rows):
             "hospitalization_join_id": [r[1] for r in rows],
             "device_category": [r[2] for r in rows],
             "recorded_dttm": [r[3] for r in rows],
+            "tracheostomy": [0] * len(rows),
         },
         schema={
             "hospitalization_id": pl.Utf8,
             "hospitalization_join_id": pl.Utf8,
             "device_category": pl.Utf8,
             "recorded_dttm": pl.Datetime,
+            "tracheostomy": pl.Int8,
         },
     )
 

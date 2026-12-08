@@ -101,7 +101,8 @@ def test_model_inputs_drop_patient_and_hospitalization_identifiers():
     assert {"prediction_id", "hospitalization_join_id"} <= shown   # keys, not features
 
 
-@pytest.mark.parametrize("bad_ids", [["a-1", "a-1", "a-3", "b-1"], ["a-1", None, "a-3", "b-1"]])
+@pytest.mark.parametrize("bad_ids", [["a-1", "a-1", "a-3", "b-1"], ["a-1", None, "a-3", "b-1"],
+                                     ["a-1", "", "a-3", "b-1"], ["a-1", "  ", "a-3", "b-1"]])
 def test_point_in_time_refuses_a_repeated_or_blank_prediction_id(bad_ids):
     """Two rows sharing a prediction_id would be merged by any group-by on it,
     and the earlier row would inherit the later row's events."""

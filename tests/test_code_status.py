@@ -85,3 +85,36 @@ def test_the_coverage_note_never_reveals_a_small_count():
     assert strobe.flow()["notes"] == [
         "Code status was recorded for all but <10 of 40 encounters at the prediction "
         "time; an encounter with none counts as full code."]
+
+
+def test_the_coverage_note_never_reveals_a_small_cohort_size():
+    """The last main box of the diagram masks a cohort below 10; the footnote
+    must not print the same number."""
+    strobe.reset()
+    df = pl.DataFrame({"hospitalization_join_id": [f"e{i}" for i in range(5)],
+                       "code_status_recorded": [True, True, False, False, False]})
+    cs.note_code_status_coverage(df, table_present=True)
+    (note,) = strobe.flow()["notes"]
+    assert "5" not in note and "2" not in note and "3" not in note
+    assert "<10" in note
+
+
+def test_an_empty_code_status_table_in_the_wrong_shape_stops_the_build(monkeypatch):
+    """Only a missing file means "no table at this site". An empty table without
+    the CLIF columns is a broken extract, not an absent one."""
+    wrong = pl.DataFrame(schema={"hospitalization_id": pl.Utf8, "recorded_dttm": pl.Datetime})
+    monkeypatch.setattr("flair_benchmark.cohort.clif._load", lambda *_a, **_k: wrong)
+    with pytest.raises(ValueError, match="CLIF 2.1"):
+        cs.load_code_status({}, ["p1"])
+
+
+def test_a_word_that_only_contains_comfort_is_not_reported(monkeypatch):
+    import warnings
+    raw = pl.DataFrame({"patient_id": ["p1"], "start_dttm": [datetime(2020, 1, 1)],
+                        "code_status_name": ["Discomfort management"],
+                        "code_status_category": ["Other"]})
+    monkeypatch.setattr("flair_benchmark.cohort.clif._load", lambda *_a, **_k: raw)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        cs.load_code_status({}, ["p1"])
+

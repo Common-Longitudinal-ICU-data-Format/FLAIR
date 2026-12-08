@@ -39,7 +39,7 @@ import polars as pl
 COMFORT_CARE_CATEGORY = "AND"      # CLIF 2.1 mCIDE: allow natural death
 # code_status_name wording that reads as comfort care. Never used to exclude
 # anyone: only to report records a site filed under another category.
-_COMFORT_NAME = r"(?i)comfort|\bcmo\b|natural death"
+_COMFORT_NAME = r"(?i)\bcomfort|\bcmo\b|natural death"
 _REQUIRED = ("patient_id", "start_dttm", "code_status_category")
 
 _SCHEMA = {"patient_id": pl.Utf8, "start_dttm": pl.Datetime("us"),
@@ -66,13 +66,14 @@ def load_code_status(cfg: dict, patient_ids: list[str]) -> pl.DataFrame:
         warnings.warn("no code_status table at this site; every encounter counts "
                       "as full code", stacklevel=2)
         return empty_code_status()
-    if raw.height == 0:
-        return empty_code_status()
-
+    # Checked before the empty return: an empty table in the wrong shape is a
+    # broken extract, not an absent table.
     missing = [c for c in _REQUIRED if c not in raw.columns]
     if missing:
         raise ValueError(f"code_status is not CLIF 2.1: missing {missing} "
                          f"(found {raw.columns}).")
+    if raw.height == 0:
+        return empty_code_status()
     check_mcide(raw, "code_status", "code_status_category")
     _report_comfort_care_outside_AND(raw)
     wanted = {str(p) for p in patient_ids}
@@ -175,6 +176,10 @@ def note_code_status_coverage(df: pl.DataFrame, *, table_present: bool) -> pl.Da
     enc = df.unique("hospitalization_join_id")
     total, recorded = enc.height, int(enc["code_status_recorded"].sum())
     missing = total - recorded
+    if total < SMALL_CELL:     # the diagram masks this cohort size; so does the note
+        note(f"Code status coverage is not shown: the cohort has <{SMALL_CELL} "
+             "encounters. An encounter with no code status counts as full code.")
+        return df
     if 0 < missing < SMALL_CELL:
         covered = f"all but <{SMALL_CELL} of {total:,}"
     elif 0 < recorded < SMALL_CELL:

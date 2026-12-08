@@ -112,7 +112,9 @@ value. Audited on 2026-12-07 against three sources, which agree on every list:
 | Locations | `adt.location_category` | All 12 values mapped; `ward` is the only eligible readmission destination. |
 | Death or hospice | `hospitalization.discharge_category` | `Expired`, `Hospice` |
 | LTAC discharge | `hospitalization.discharge_category` | `Long Term Care Hospital (LTACH)` (exact value; the old regex is gone) |
-| Ventilation | `respiratory_support.device_category`, `.tracheostomy` | `IMV`, `Trach Collar`, tracheostomy = 1 |
+| On the ventilator | `respiratory_support.device_category` | `IMV` |
+| Tube is out | `respiratory_support.device_category` | `NIPPV`, `CPAP`, `High Flow NC`, `Face Mask`, `Nasal Cannula`, `Room Air`. `Other` and `Trach Collar` rows are skipped (section 9). |
+| Tracheostomy | `respiratory_support.tracheostomy` | `1` only. No device category and no device name is read. A table without the column stops the build. |
 | Lab timing | `labs.lab_result_dttm` | Lab events are timed by the result ("when the lab results are available"), never the collection. |
 
 **Letter case and spaces never change a cohort.** CLIF 2.1 mixes capitals
@@ -132,22 +134,21 @@ always keep that case. Every rule compares through one function,
   against a 3.0 extract would give zero LTAC discharges and no tracheostomy
   detection. This benchmark reads CLIF 2.1 until it is moved to 3.0 on purpose.
 
-**Two places where CLIF 2.1 is not consistent with itself.** The rules stay
-exact; each case is reported by a warning and a footnote on the flow diagram,
-and nothing is excluded on a free-text name.
+**Two places where CLIF 2.1 is not consistent with itself.** The rules read
+CLIF categories and flags only; nothing is decided on a free-text name.
 
 1. *Comfort measures only.* The data dictionary says a comfort-measures-only
    order maps to allow natural death (`AND`), and CLIF-MIMIC does that. The 2.1
    CSV lists "Comfort Measures Only" as an example of `Other` (CLIF 3.0 moved it
    to `and`). A site that followed the CSV keeps those patients in the cohort.
-   Reported when `code_status_name` reads as comfort care and the category is
-   not `AND`.
-2. *T-piece.* The 2.1 CSV lists "T-Piece" as an example of `Trach Collar`. The
-   extubation task reads `Trach Collar` as a tracheostomy, but a T-piece on an
-   endotracheal tube is a breathing trial. CLIF-MIMIC files T-piece under
-   `Other`; CLIF 3.0 gives it its own category. Reported when a `Trach Collar`
-   row is named T-piece and `tracheostomy` = 0. Whether to stop reading those
-   rows as a tracheostomy is an open decision.
+   When `code_status_name` reads as comfort care and the category is not `AND`,
+   the run continues, raises a warning and prints a footnote on the diagram.
+   Nobody is excluded on the name.
+2. *T-piece.* The 2.1 CSV lists "T-Piece" as an example of `Trach Collar`;
+   CLIF-MIMIC files T-piece under `Other`; CLIF 3.0 gives it its own category.
+   A T-piece on an endotracheal tube is a breathing trial: the tube is still in.
+   Section 9 settles it without reading the device name: neither `Other` nor
+   `Trach Collar` ends a ventilation, and a tracheostomy is the flag alone.
 
 ## 8. Decisions taken on 2026-12-07 after review
 
@@ -161,10 +162,45 @@ and nothing is excluded on a free-text name.
   publishes the exact count after every step, so a masked `<10` exclusion can be
   recovered by subtraction. This is accepted.
 
-## Open
+## 9. Finding the extubation (decided 2026-12-07)
 
-- **T-piece rows filed as `Trach Collar`** (section 7): keep reading them as a
-  tracheostomy, or rely on the `tracheostomy` flag for those rows.
+`detect_imv_episodes()` in `cohort/events.py` reads each respiratory row as one
+of four things:
+
+| Row | Read as |
+|---|---|
+| `device_category` = `IMV` | On the ventilator |
+| `device_category` in `NIPPV`, `CPAP`, `High Flow NC`, `Face Mask`, `Nasal Cannula`, `Room Air` | The tube is out |
+| `device_category` = `Other`, or `Trach Collar` with `tracheostomy` not 1 | Skipped: not evidence either way |
+| `tracheostomy` = 1 (any device) | Tracheostomy: closes the episode and stops counting |
+
+- **Only a named off-ventilator device ends a ventilation.** `Other` means the
+  device is unknown, and an unknown device is not evidence that the tube came
+  out. In CLIF-MIMIC, `Other` holds T-piece breathing trials; before this rule a
+  trial was read as an extubation and the return to the ventilator as a
+  reintubation. Cost: where a site files a real post-extubation device under
+  `Other`, the extubation is timed at the next named device row.
+- **A tracheostomy is the CLIF `tracheostomy` flag = 1, and nothing else.**
+  `Trach Collar` without the flag is skipped, which also covers sites that filed
+  T-piece under `Trach Collar`. The flag is a required CLIF 2.1 column: a table
+  without it stops the build. `Trach Collar` rows with the flag never set raise
+  a warning and a footnote, because tracheostomy patients cannot then be
+  identified.
+- **The 30-minute confirmation window stays.** An off-ventilator row is the
+  extubation only if no `IMV` row follows within 30 minutes
+  (`EXTUB_WINDOW_MIN_DEFAULT`). It removes charting blips and brief
+  disconnections. **Limitation: a real reintubation within 30 minutes of tube
+  removal is not captured**; the episode continues and a later extubation is
+  taken as the first. The window reads rows after the prediction time to decide
+  cohort membership, as the label does; no feature reads them.
+- **Each run reports the size of these choices.** Three encounter counts for the
+  first ventilation go to `table1.json` (`flow.counts`) and to one footnote on
+  the extubation diagram, masked below 10: unknown-device rows skipped,
+  `Trach Collar` rows skipped, and off-ventilator rows cancelled by the window.
+  If the cancelled count is large at a site, review a sample and revisit the
+  window length.
+
+## Open
 
 - **The prediction-time cut is not forced on submissions** (see section 5,
   "Known gap").
