@@ -28,8 +28,8 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
 </div></div>
 
 <div class="wrap">
-  <p class="eyebrow">episode · one-per-stay</p>
   <h1>ICU Readmission or Death after Ward Transfer</h1>
+  <p class="kind">Episode task. One prediction per stay.</p>
 
   <p class="lead">
     At the end of a patient's first ICU stay, when the patient is transferred to a
@@ -209,7 +209,7 @@ flowchart TD
 
   <h2>Design choices and rationale</h2>
 
-  <h4>Why the readmission signal is ADT-only</h4>
+  <h3>Why the readmission signal is ADT-only</h3>
   <p>
     ICU readmission is a movement event, fully observable from the CLIF ADT location
     stream without labs, vitals, or notes. Restricting the label to ADT keeps it
@@ -219,7 +219,7 @@ flowchart TD
     this spirit <a class="cite" href="references.html#ref-rojas2018readmission">[Rojas&nbsp;2018]</a>.
   </p>
 
-  <h4>Why only a Ward transfer is eligible</h4>
+  <h3>Why only a Ward transfer is eligible</h3>
   <p>
     The task supports one decision: is this patient safe to send to a ward. So the
     first destination after the ICU must be a Ward. A patient sent to step-down, the
@@ -230,7 +230,7 @@ flowchart TD
     gaps retain their standard merge behavior.
   </p>
 
-  <h4>Why one-per-stay (not continuous)</h4>
+  <h3>Why one-per-stay (not continuous)</h3>
   <p>
     Unlike the daily continuous tasks, readmission has a single natural decision point —
     the moment of ICU discharge, when a clinician decides the patient is stable enough
@@ -239,7 +239,7 @@ flowchart TD
     daily rows).
   </p>
 
-  <h4>Why these exclusions, and why a ward death is an event</h4>
+  <h3>Why these exclusions, and why a ward death is an event</h3>
   <p>
     Death in the first ICU stay makes the outcome undefined. No ADT data after the
     first ICU stay means the patient left the hospital from the ICU and could not be

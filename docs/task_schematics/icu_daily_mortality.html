@@ -28,8 +28,8 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
 </div></div>
 
 <div class="wrap">
-  <p class="eyebrow">continuous · one-per-window</p>
   <h1>ICU Daily In-Hospital Mortality at 07:00 Local</h1>
+  <p class="kind">Continuous task. One prediction per ICU day at 07:00.</p>
 
   <p class="lead">
     At every local 07:00 rounds anchor during the first ICU stay, predict
@@ -187,7 +187,7 @@ flowchart TD
 
   <h2>Design choices and rationale</h2>
 
-  <h4>Why an unconditional cohort</h4>
+  <h3>Why an unconditional cohort</h3>
   <p>
     Earlier drafts used a conditional-on-non-survival cohort
     (<code>discharge_category</code> &isin; {LTACH, Expired, Hospice}) to manufacture
@@ -201,7 +201,7 @@ flowchart TD
     ~10–15% per-row positive in MIMIC-CLIF). AUPRC is reported alongside AUROC.
   </p>
 
-  <h4>Why 07:00 local rounds anchor</h4>
+  <h3>Why 07:00 local rounds anchor</h3>
   <p>
     ICU morning rounds are the canonical decision cadence; predictions produced
     before rounds are actionable that day, after rounds are not. The 07:00
@@ -212,14 +212,14 @@ flowchart TD
     local time; changing it breaks cross-site comparability.
   </p>
 
-  <h4>Why daily (not hourly)</h4>
+  <h3>Why daily (not hourly)</h3>
   <p>
     The decision being modeled — terminal-trajectory commitment — does not change
     hour-to-hour. A daily cadence matches the clinical question and keeps row counts
     manageable.
   </p>
 
-  <h4>Why Hospice counts as mortality</h4>
+  <h3>Why Hospice counts as mortality</h3>
   <p>
     CLIF separates <code>Expired</code> (death in hospital) from <code>Hospice</code>
     (alive at discharge to hospice). T1 bundles them: transition-to-hospice is the
@@ -229,7 +229,7 @@ flowchart TD
     editing it changes the task definition and its audit hash.
   </p>
 
-  <h4>Why null / Still Admitted are kept as label-0</h4>
+  <h3>Why null / Still Admitted are kept as label-0</h3>
   <p>
     Dropping these would silently shrink the denominator and bias prevalence upward.
     Treating them as negatives matches the standard in-hospital mortality definition:

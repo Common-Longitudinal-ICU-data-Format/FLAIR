@@ -28,8 +28,8 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
 </div></div>
 
 <div class="wrap">
-  <p class="eyebrow">continuous · one-per-window</p>
   <h1>ICU Daily LTACH Discharge at 07:00 Local</h1>
+  <p class="kind">Continuous task. One prediction per ICU day at 07:00.</p>
 
   <p class="lead">
     At every local 07:00 rounds anchor during the first ICU stay, predict whether
@@ -87,7 +87,7 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
     <code>adt</code>) and the same cohort filters. The ADT filter restricts to
     <code>location_category = "icu"</code> (case-insensitive); <code>patient</code>
     is join-only; <code>discharge_category</code> is read from
-    <code>hospitalization</code> for the <em>label only</em> — no cohort filter on
+    <code>hospitalization</code> for the <em>label only</em>. There is no cohort filter on
     it. See the full table + column inventory in
     <a href="icu_daily_mortality.html#:~:text=CLIF%20tables%20and%20categories%20used">Task T1</a>.
   </p>
@@ -118,13 +118,13 @@ flowchart TD
     </pre>
     <p class="caption">Shared T1/T2 pipeline. The label box is parameterized: T2
       emits \(y=1\) iff disp is the CLIF value <code>Long Term Care Hospital (LTACH)</code>. Everything else
-      — cohort filters, ICU timing, pred_start/pred_stop, the daily 07:00 grid, the
-      train/test split, the parquet schema — is identical to T1.</p>
+      (cohort filters, ICU timing, pred_start/pred_stop, the daily 07:00 grid, the
+      train/test split, the parquet schema) is identical to T1.</p>
   </div>
 
   <h2>Design choices and rationale</h2>
 
-  <h4>Why a separate schematic for a different label on the same cohort</h4>
+  <h3>Why a separate schematic for a different label on the same cohort</h3>
   <p>
     A reader scanning the supplement should find one document per FLAIR task, with
     its own META, label rule, and prevalence numbers. The shared build pipeline is a
@@ -135,7 +135,7 @@ flowchart TD
     definition and its audit hash.
   </p>
 
-  <h4>Prevalence and class imbalance</h4>
+  <h3>Prevalence and class imbalance</h3>
   <p>
     LTACH transfer is a rare disposition: across all adult ICU stays it sits in the
     low single digits per-row positive rate. Class imbalance is the dominant
@@ -143,7 +143,7 @@ flowchart TD
     but is optimistic on heavily imbalanced binary tasks.
   </p>
 
-  <h4>Why LTACH is the operationally interesting label</h4>
+  <h3>Why LTACH is the operationally interesting label</h3>
   <p>
     LTACH transfer is a planned, resource-intensive disposition decision
     <a class="cite" href="references.html#ref-kahn2010ltach">[Kahn&nbsp;2010]</a>.
@@ -154,7 +154,7 @@ flowchart TD
     Patients admitted with a tracheostomy stay in the cohort.
   </p>
 
-  <h4>Why an unconditional cohort</h4>
+  <h3>Why an unconditional cohort</h3>
   <p>
     Earlier drafts conditioned the cohort on the union of LTACH and in-hospital
     mortality, manufacturing a balanced binary against T1. That design was retired

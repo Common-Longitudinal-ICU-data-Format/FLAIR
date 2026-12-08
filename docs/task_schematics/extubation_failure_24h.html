@@ -28,8 +28,8 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
 </div></div>
 
 <div class="wrap">
-  <p class="eyebrow">episode · one-per-stay</p>
   <h1>Extubation Failure (Reintubation or Death) within 24 Hours</h1>
+  <p class="kind">Episode task. One prediction per stay.</p>
 
   <p class="lead">
     Five minutes before the first confirmed extubation, predict whether the
@@ -256,7 +256,7 @@ flowchart TD
 
   <h2>Design choices and rationale</h2>
 
-  <h4>Why 15-minute / 30-minute consensus windows</h4>
+  <h3>Why 15-minute / 30-minute consensus windows</h3>
   <p>
     RespiratorySupport in CLIF is a device-status sample: brief sensor dropouts,
     vent swaps, and transient downgrades produce single rows that look like
@@ -268,7 +268,7 @@ flowchart TD
     entire label.
   </p>
 
-  <h4>Why drop trach-closed first episodes</h4>
+  <h3>Why drop trach-closed first episodes</h3>
   <p>
     The state machine treats a trach sentinel as an episode close so counting halts
     cleanly, but a tracheostomy decannulation is not the clinical event this task
@@ -277,7 +277,7 @@ flowchart TD
     cohort with patients whose 24h outcome is dominated by trach-specific physiology.
   </p>
 
-  <h4>Why drop ambiguous censoring</h4>
+  <h3>Why drop ambiguous censoring</h3>
   <p>
     A patient extubated at 03:00 and discharged alive at 18:00 the same day with no
     death and no reintubation has only 15 hours of post-extubation observability.
@@ -288,7 +288,7 @@ flowchart TD
     slightly sicker), acknowledged in the paper's Discussion.
   </p>
 
-  <h4>Why one-per-stay (not continuous)</h4>
+  <h3>Why one-per-stay (not continuous)</h3>
   <p>
     The decision to extubate is itself the clinical handle. Predictions at arbitrary
     timesteps before the actual extubation are not actionable because they would be
@@ -297,7 +297,7 @@ flowchart TD
     well-defined and the comparison across hospitalizations meaningful.
   </p>
 
-  <h4>Why the 5-minute lead</h4>
+  <h3>Why the 5-minute lead</h3>
   <p>
     A prediction stamped at <code>t_extub</code> is a description, not a decision:
     the tube is already out, and <code>episode_end_dttm</code> is the timestamp of
@@ -312,13 +312,13 @@ flowchart TD
     the visible side.
   </p>
 
-  <h4>Prevalence implications</h4>
+  <h3>Prevalence implications</h3>
   <p>
     MIMIC-CLIF: 26,771 extubation episodes pass the cohort filters, 1,456 positive
     (5.4%). Reporting AUPRC alongside AUROC is mandatory.
   </p>
 
-  <h4>Why the threshold is 0.10</h4>
+  <h3>Why the threshold is 0.10</h3>
   <p>
     A decision threshold is not a boundary, it is the exchange rate between the two
     harms. You are indifferent between the arms when
@@ -346,7 +346,7 @@ flowchart TD
     acceptable is saying its marginal extubated patient carries ~10% risk.
   </p>
 
-  <h4>Limitation — the unobserved counterfactual</h4>
+  <h3>Limitation — the unobserved counterfactual</h3>
   <p>
     <strong>100% of this cohort was extubated.</strong> &ldquo;Do not extubate&rdquo;
     is therefore a recommendation the data cannot validate: there are no held-back

@@ -15,7 +15,6 @@
 </div></div>
 
 <div class="wrap">
-  <p class="eyebrow">FLAIR Benchmark</p>
   <h1>Task Schematics</h1>
   <p class="lead">
     Self-contained design documents for the four FLAIR prediction tasks. Each
@@ -28,26 +27,26 @@
 
   <div class="cards">
     <a class="card" href="icu_daily_mortality.html">
-      <span class="tid">TASK · continuous</span>
-      <h3>ICU Daily In-Hospital Mortality (07:00)</h3>
+      <h2>ICU Daily In-Hospital Mortality (07:00)</h2>
+      <span class="tid">Continuous task</span>
       <p>Each morning of the first ICU stay, will this hospitalization end in
          death or hospice? Unconditional adult-ICU cohort.</p>
     </a>
     <a class="card" href="icu_daily_ltach.html">
-      <span class="tid">TASK · continuous</span>
-      <h3>ICU Daily Long-Term Acute Care (LTAC) Discharge (07:00)</h3>
+      <h2>ICU Daily Long-Term Acute Care (LTAC) Discharge (07:00)</h2>
+      <span class="tid">Continuous task</span>
       <p>Same cohort and grid as ICU Daily Mortality; predicts transfer to a
          Long-Term Acute Care Hospital. The two daily tasks are not a partition.</p>
     </a>
     <a class="card" href="extubation_failure_24h.html">
-      <span class="tid">TASK · one-per-stay</span>
-      <h3>Extubation Failure within 24h</h3>
+      <h2>Extubation Failure within 24h</h2>
+      <span class="tid">One prediction per stay</span>
       <p>5 min before the first confirmed extubation, will the patient be
          reintubated or die within 24h? Consensus-window IMV episode detector.</p>
     </a>
     <a class="card" href="icu_readmission.html">
-      <span class="tid">TASK · one-per-stay</span>
-      <h3>ICU Readmission or Death after Ward Transfer</h3>
+      <h2>ICU Readmission or Death after Ward Transfer</h2>
+      <span class="tid">One prediction per stay</span>
       <p>At first-ICU discharge to a Ward, will the patient return to the ICU or
          die in the same hospitalization? Comfort care at ICU discharge is excluded.</p>
     </a>

@@ -60,13 +60,10 @@ body {
 .topbar .brand { font-weight: 700; color: var(--fg); }
 
 /* ---- headings ---- */
-.eyebrow {
-  text-transform: uppercase;
-  letter-spacing: 0.12em;
-  font-size: 0.72rem;
-  font-weight: 700;
-  color: var(--accent);
-  margin: 0 0 0.4rem;
+.kind {
+  font-size: 0.95rem;
+  color: var(--muted);
+  margin: 0 0 0.6rem;
 }
 h1 {
   font-size: 1.9rem;
@@ -81,7 +78,6 @@ h2 {
   border-top: 2px solid var(--border);
 }
 h3 { font-size: 1.05rem; margin: 1.6rem 0 0.5rem; }
-h4 { font-size: 0.95rem; margin: 1.2rem 0 0.3rem; color: var(--muted); }
 
 p { margin: 0.7rem 0; }
 
@@ -103,8 +99,8 @@ code, .mono {
   font-size: 1.05rem;
   color: var(--fg);
   background: var(--panel);
-  border-left: 4px solid var(--accent);
-  border-radius: 0 8px 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
   padding: 1rem 1.2rem;
   margin: 1.4rem 0 2rem;
 }
@@ -223,13 +219,14 @@ mjx-container[display="true"] { margin: 1rem 0 !important; }
   box-shadow: 0 4px 18px rgba(27,94,156,0.1);
   transform: translateY(-2px);
 }
+.card h2 { margin: 0 0 0.2rem; padding: 0; border: 0; font-size: 1.05rem; }
 .card .tid {
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  display: block;
+  font-size: 0.8rem;
+  font-weight: 600;
   color: var(--accent);
+  margin: 0 0 0.4rem;
 }
-.card h3 { margin: 0.2rem 0 0.4rem; font-size: 1.05rem; }
 .card p { margin: 0; font-size: 0.88rem; color: var(--muted); }
 
 /* ---- references ---- */
