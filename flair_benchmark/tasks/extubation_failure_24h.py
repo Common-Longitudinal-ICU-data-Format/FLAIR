@@ -118,6 +118,7 @@ import polars as pl
 from flair_benchmark.cohort.clif import (
     base_icu_cohort,
     load_respiratory_support,
+    norm_category,
     read_flair_config,
 )
 from flair_benchmark.cohort.code_status import (
@@ -279,11 +280,22 @@ def build(flair_config: str) -> pl.DataFrame:
     # "hospitalization_id" slot until the final join to encounter_attributes.
     resp = as_encounter_keyed(resp, idx)
     episodes = detect_imv_episodes(resp)
-    # episode_index 0 is a placeholder for a tracheostomy patient who was never
-    # ventilated; only real episodes count as "received ventilation".
+    # "Received ventilation" = a confirmed episode, or a ventilator row in a
+    # patient whose tracheostomy came first. For the second group the detector
+    # emits only the episode_index 0 placeholder (it stops at the tracheostomy),
+    # so they are counted here and leave at the next step, under "Tracheostomy
+    # before the first ventilation". A placeholder with no ventilator row at all
+    # never received ventilation.
     # The cohort's patient_id is joined only for the count, so this box reports
     # patients like every other box.
-    ventilated = (episodes.filter(pl.col("episode_index") >= 1)
+    on_ventilator = (resp.filter(norm_category("device_category") == "imv")
+                     .select("hospitalization_id").unique())
+    ventilated = (pl.concat([
+                      episodes.filter(pl.col("episode_index") >= 1)
+                      .select("hospitalization_id"),
+                      episodes.filter(pl.col("episode_index") == 0)
+                      .join(on_ventilator, on="hospitalization_id", how="semi")
+                      .select("hospitalization_id")])
                   .select(pl.col("hospitalization_id").alias(JOIN_ID)).unique()
                   .join(cohort.select(JOIN_ID, *(["patient_id"] if "patient_id" in
                                                   cohort.columns else []))

@@ -30,7 +30,8 @@ def _audited(episodes: pl.DataFrame) -> pl.DataFrame:
 
 
 def _build_cases(monkeypatch, cases: dict, code_status: dict | None = None,
-                 sentinel_only: tuple = (), skipped_unknown: tuple = ()):
+                 sentinel_only: tuple = (), skipped_unknown: tuple = (),
+                 trach_ventilated: tuple = ()):
     """cases: join_id -> (death, discharge, reintubation_start | None).
 
     Every case has one 50 h ventilation episode ending (extubation) at _dt(1, 10).
@@ -39,6 +40,9 @@ def _build_cases(monkeypatch, cases: dict, code_status: dict | None = None,
     """
     from flair_benchmark.cohort import strobe
 
+    # trach_ventilated: tracheostomy flag set on the first ventilator row, so the
+    # detector also emits only the episode_index 0 placeholder for them.
+    sentinel_only = tuple(sentinel_only) + tuple(trach_ventilated)
     join_ids = list(cases) + list(sentinel_only)
     hosp_ids = [f"h_{j}" for j in join_ids]
     cohort = pl.DataFrame({"hospitalization_id": hosp_ids,
@@ -61,8 +65,9 @@ def _build_cases(monkeypatch, cases: dict, code_status: dict | None = None,
                         "hospitalization_join_id": join_ids})
     resp = pl.DataFrame({"hospitalization_id": hosp_ids,
                          "hospitalization_join_id": join_ids,
-                         "device_category": ["nasal cannula"] * len(join_ids),
-                         "tracheostomy": [0] * len(join_ids),
+                         "device_category": ["IMV" if j in trach_ventilated else "nasal cannula"
+                                             for j in join_ids],
+                         "tracheostomy": [int(j in trach_ventilated) for j in join_ids],
                          "recorded_dttm": [_dt(1, 10)] * len(join_ids)})
     rows = []
     for j, (_d, _dc, reint) in cases.items():
@@ -145,6 +150,22 @@ def test_t3_ventilated_count_ignores_tracheostomy_patients_never_ventilated(monk
     _out, steps = _build_cases(monkeypatch, CASES, sentinel_only=("e_trach_only",))
     ventilated = next(s for s in steps if s["step"].startswith("Received invasive"))
     assert ventilated["n_encounters"] == len(CASES)
+
+
+def test_t3_ventilated_through_a_tracheostomy_is_shown_as_tracheostomy_not_as_unventilated(
+        monkeypatch):
+    """A patient ventilated through a tracheostomy from the first ventilator row
+    did receive ventilation. The diagram must list them under "Tracheostomy
+    before the first ventilation", not under "No invasive mechanical
+    ventilation"."""
+    _out, steps = _build_cases(monkeypatch, CASES, sentinel_only=("e_trach_only",),
+                               trach_ventilated=("e_trach_vent",))
+    by_step = {s["step"]: s for s in steps}
+    ventilated = next(s for s in steps if s["step"].startswith("Received invasive"))
+    assert ventilated["n_encounters"] == len(CASES) + 1
+    no_prior = by_step["No tracheostomy before the first ventilation"]
+    assert no_prior["n_encounters"] == len(CASES)
+    assert no_prior["n_excluded_encounters"] == 1
 
 
 def test_t3_label_window_is_anchored_at_the_extubation_not_the_prediction(monkeypatch):
