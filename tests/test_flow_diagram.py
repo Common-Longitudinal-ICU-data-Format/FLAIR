@@ -165,6 +165,17 @@ def test_title_uses_the_readable_task_name_and_site(table1):
     assert "icu_readmission" not in svg
 
 
+@pytest.mark.parametrize("site, shown", [
+    ("mimic", "MIMIC"), ("ucmc", "UCMC"),          # short site codes are acronyms
+    ("synthetic", "Synthetic"),                     # a word, not a code
+    ("Rush University", "Rush University"),         # written out: left as it is
+])
+def test_title_writes_the_site_name_as_a_reader_expects(table1, site, shown):
+    table1["flow"]["title"] = "ICU readmission or death after ward transfer"
+    table1["flow"]["site"] = site
+    assert f"ICU readmission or death after ward transfer, {shown}<" in flow_svg(table1)
+
+
 def test_a_check_that_excluded_nobody_is_listed_above_the_box_it_defines():
     """The benchmark-window step defines the 'in the benchmark window' box. When
     it excludes nobody, the two boxes merge and its zero row belongs to the

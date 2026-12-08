@@ -578,8 +578,11 @@ def _flow_fig(table1: dict, plt):
     title = flow.get("title") or (table1.get("metadata") or {}).get("task", "")
     site = flow.get("site")
     if site:
-        # Site short names are written in lower case in the config ("mimic").
-        title += f", {site.upper() if site.islower() and len(site) <= 8 else site}"
+        # The config writes site names in lower case. A short one is a site
+        # code ("mimic" -> MIMIC), a longer one is a word ("synthetic").
+        if site.islower():
+            site = site.upper() if len(site) <= 5 else site.capitalize()
+        title += f", {site}"
     text(mx, 0.27, title, fontsize=10.5, fontweight="bold")
 
     cx = mx + mw / 2                    # the vertical line of the main column
