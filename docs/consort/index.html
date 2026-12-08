@@ -1972,11 +1972,11 @@ z
 <p>Two of these rows come from places where CLIF 2.1 disagrees with itself. The data dictionary maps comfort-measures-only orders to <code>AND</code>, but the 2.1 CSV lists “Comfort Measures Only” as an example of <code>Other</code>. The same CSV lists “T-Piece” as an example of <code>Trach Collar</code>, while CLIF-MIMIC files it under <code>Other</code>. CLIF 3.0 corrects both. The code reads CLIF categories and flags only, never a free-text name.</p>
 <h3>Decisions on these two points (7 December 2026)</h3>
 <table class="rev"><thead><tr><th>Question</th><th>Decision</th></tr></thead><tbody>
-<tr><td>What is comfort care?</td><td><code>code_status_category</code> = <code>AND</code>, and only that.</td></tr>
+<tr><td>What is comfort care?</td><td><code>code_status_category</code> = <code>AND</code>. No other value counts.</td></tr>
 <tr><td>A record named comfort care but not coded <code>AND</code></td><td>The run continues with a warning and a footnote, and the name excludes nobody.</td></tr>
-<tr><td>What ends a ventilation?</td><td>Only a named off-ventilator device. An unknown device (<code>Other</code>) is skipped.</td></tr>
-<tr><td>What is a tracheostomy?</td><td>The CLIF <code>tracheostomy</code> flag = 1, and only that. <code>Trach Collar</code> without the flag is skipped.</td></tr>
-<tr><td>The 30-minute confirmation window</td><td>Kept. A reintubation within 30 minutes of tube removal is not captured. This is a stated limitation.</td></tr>
+<tr><td>What ends a ventilation?</td><td>A named off-ventilator device ends it. A row with an unknown device (<code>Other</code>) is skipped.</td></tr>
+<tr><td>What is a tracheostomy?</td><td>The CLIF <code>tracheostomy</code> flag = 1. No other field is read. <code>Trach Collar</code> without the flag is skipped.</td></tr>
+<tr><td>The 30-minute confirmation window</td><td>Kept at 30 minutes. A reintubation within 30 minutes of tube removal is therefore not captured, which is stated as a limitation.</td></tr>
 <tr><td>How large are these choices?</td><td>Each run reports three encounter counts, masked below 10, in <code>table1.json</code> and in a footnote on the extubation diagram.</td></tr>
 </tbody></table>
 </section>
@@ -1985,29 +1985,29 @@ z
 <h2>Independent review</h2>
 <p>A second model (Codex) reviewed the change adversarially: it was told to assume the change was wrong and prove it. It raised 11 findings. Each was checked against the code.</p>
 <table class="rev"><thead><tr><th>Finding</th><th>Result</th></tr></thead><tbody>
-<tr><td data-l="">Extubation eligibility used a code status charted after the prediction time</td><td data-l="">Fixed. The cut is now the prediction time.</td></tr>
-<tr><td data-l="">MIMIC split fell back to the encounter when a patient ID was missing or blank</td><td data-l="">Fixed. The build stops, and every row must land in training or test.</td></tr>
-<tr><td data-l="">Patient and hospitalization IDs were left among model inputs</td><td data-l="">Fixed. Both are removed.</td></tr>
-<tr><td data-l="">A repeated prediction ID could merge two rows</td><td data-l="">Fixed. The guard refuses repeated or blank IDs.</td></tr>
-<tr><td data-l="">A death stamped at the extubation minute was dropped</td><td data-l="">Fixed. It counts as a failure.</td></tr>
-<tr><td data-l="">Two code-status orders at the same minute depended on row order</td><td data-l="">Fixed. Comfort care wins.</td></tr>
-<tr><td data-l="">An unreadable code-status table was treated as “everyone is full code”</td><td data-l="">Fixed: a missing table is the one case tolerated, and the diagram says so.</td></tr>
-<tr><td data-l="">Split tests accepted the fallback, and there was no end-to-end diagram test</td><td data-l="">Fixed. Tests now cover both.</td></tr>
-<tr><td data-l="">Code status ignored earlier hospitalizations of a stitched encounter</td><td data-l="">Not a defect. The window already starts at the encounter's first admission.</td></tr>
-<tr><td data-l="">The event-table export can be used without the prediction-time cut</td><td data-l="">Real, not closed. See “Still open”.</td></tr>
+<tr><td data-l="">Extubation eligibility used a code status charted after the prediction time</td><td data-l="">Fixed by cutting at the prediction time.</td></tr>
+<tr><td data-l="">MIMIC split fell back to the encounter when a patient ID was missing or blank</td><td data-l="">Fixed. The build now stops, and every row must land in training or test.</td></tr>
+<tr><td data-l="">Patient and hospitalization IDs were left among model inputs</td><td data-l="">Fixed by removing both.</td></tr>
+<tr><td data-l="">A repeated prediction ID could merge two rows</td><td data-l="">Fixed. The guard now refuses repeated or blank IDs.</td></tr>
+<tr><td data-l="">A death stamped at the extubation minute was dropped</td><td data-l="">Fixed, and it now counts as a failure.</td></tr>
+<tr><td data-l="">Two code-status orders at the same minute depended on row order</td><td data-l="">Fixed, with comfort care taking precedence.</td></tr>
+<tr><td data-l="">An unreadable code-status table was treated as “everyone is full code”</td><td data-l="">Fixed. A missing table is the one case tolerated, and the diagram says so.</td></tr>
+<tr><td data-l="">Split tests accepted the fallback, and there was no end-to-end diagram test</td><td data-l="">Fixed with tests for both.</td></tr>
+<tr><td data-l="">Code status ignored earlier hospitalizations of a stitched encounter</td><td data-l="">This was not a defect, because the window already starts at the encounter's first admission.</td></tr>
+<tr><td data-l="">The event-table export can be used without the prediction-time cut</td><td data-l="">This is real and still open (see “Still open”).</td></tr>
 </tbody></table>
 <p>The same check found one more issue: a single masked count in the outcome box could be recovered by subtraction. A second count is now withheld.</p>
 <p>A second review, on 7 December 2026, raised nine findings.</p>
 <table class="rev"><thead><tr><th>Finding</th><th>Result</th></tr></thead><tbody>
-<tr><td data-l="">The MIMIC split accepted an empty or all-space patient ID</td><td data-l="">Fixed. The build stops.</td></tr>
-<tr><td data-l="">The prediction-time cut accepted an empty or all-space prediction ID</td><td data-l="">Fixed. The build stops.</td></tr>
-<tr><td data-l="">An empty code-status table in the wrong shape was treated as “no table”</td><td data-l="">Fixed. The build stops.</td></tr>
-<tr><td data-l="">The code-status footnote printed the cohort size when it was below 10</td><td data-l="">Fixed. It is masked.</td></tr>
+<tr><td data-l="">The MIMIC split accepted an empty or all-space patient ID</td><td data-l="">Fixed by stopping the build.</td></tr>
+<tr><td data-l="">The prediction-time cut accepted an empty or all-space prediction ID</td><td data-l="">Fixed by stopping the build.</td></tr>
+<tr><td data-l="">An empty code-status table in the wrong shape was treated as “no table”</td><td data-l="">Fixed by stopping the build.</td></tr>
+<tr><td data-l="">The code-status footnote printed the cohort size when it was below 10</td><td data-l="">Fixed by masking it.</td></tr>
 <tr><td data-l="">The comfort-care name check matched “Discomfort”</td><td data-l="">Fixed.</td></tr>
-<tr><td data-l="">The 30-minute window reads rows after the prediction time</td><td data-l="">Kept by decision. No feature reads those rows. The limitation and a per-site count are now reported.</td></tr>
+<tr><td data-l="">The 30-minute window reads rows after the prediction time</td><td data-l="">Kept by decision, because no feature reads those rows. The limitation and a per-site count are now reported.</td></tr>
 <tr><td data-l="">Stepwise counts allow a masked count to be recovered by subtraction</td><td data-l="">Kept by decision (see “What was decided”).</td></tr>
 <tr><td data-l="">A loader called with a column projection skips the CLIF value check</td><td data-l="">Not changed, because no code path does this today.</td></tr>
-<tr><td data-l="">A death after leaving the ICU alive but before 07:00 is labelled “died before the first prediction”</td><td data-l="">Not changed. The wording is true.</td></tr>
+<tr><td data-l="">A death after leaving the ICU alive but before 07:00 is labelled “died before the first prediction”</td><td data-l="">Not changed, because the wording is accurate.</td></tr>
 </tbody></table>
 </section>
 
