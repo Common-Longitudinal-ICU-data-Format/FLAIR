@@ -121,7 +121,7 @@ def _report_comfort_care_outside_AND(raw: pl.DataFrame) -> None:
         "comfort-measures-only orders to AND: remap them in the site ETL.",
         stacklevel=3)
     strobe.note("Some code status records named as comfort care are not coded AND "
-                "at this site; those encounters were not excluded.")
+                "at this site. Those encounters were not excluded.")
 
 
 def flag_comfort_care(df: pl.DataFrame, code_status: pl.DataFrame, *,
@@ -170,15 +170,16 @@ def note_code_status_coverage(df: pl.DataFrame, *, table_present: bool) -> pl.Da
     from flair_benchmark.report._stats import MIN_CELL_COUNT as SMALL_CELL
 
     if not table_present:
-        note("No code status records at this site: the comfort-care exclusion "
+        note("This site has no code status records, so the comfort-care exclusion "
              "was not applied.")
         return df
     enc = df.unique("hospitalization_join_id")
     total, recorded = enc.height, int(enc["code_status_recorded"].sum())
     missing = total - recorded
     if total < SMALL_CELL:     # the diagram masks this cohort size; so does the note
-        note(f"Code status coverage is not shown: the cohort has <{SMALL_CELL} "
-             "encounters. An encounter with no code status counts as full code.")
+        note("Code status coverage is not shown because the cohort has fewer than "
+             f"{SMALL_CELL} encounters. Encounters without a recorded code status were "
+             "treated as full code.")
         return df
     if 0 < missing < SMALL_CELL:
         covered = f"all but <{SMALL_CELL} of {total:,}"
@@ -186,6 +187,6 @@ def note_code_status_coverage(df: pl.DataFrame, *, table_present: bool) -> pl.Da
         covered = f"<{SMALL_CELL} of {total:,}"
     else:
         covered = f"{recorded:,} of {total:,}"
-    note(f"Code status was recorded for {covered} encounters at the prediction time; "
-         "an encounter with none counts as full code.")
+    note(f"Code status was recorded for {covered} encounters at the prediction time. "
+         "Encounters without a recorded code status were treated as full code.")
     return df

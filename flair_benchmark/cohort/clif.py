@@ -397,7 +397,7 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
     from flair_benchmark.cohort.strobe import record
 
     adt = load_adt(cfg)
-    record(adt, "All hospital admissions", box="All hospitalizations")
+    record(adt, "All hospital admissions", box="Hospitalizations")
     icu_hosp_ids = (
         adt.filter(norm_category("location_category") == "icu")
         .select("hospitalization_id")
@@ -429,13 +429,14 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
         .pipe(record, "Admission and discharge times recorded",
               reason="Missing admission or discharge time")
         .filter(pl.col("age_at_admission") >= min_age)
-        .pipe(record, f"Adults (age ≥ {min_age})", reason=f"Age < {min_age}")
+        .pipe(record, f"Adults (age ≥ {min_age})", reason=f"Younger than {min_age} y")
         .filter(
             ((pl.col("discharge_dttm") - pl.col("admission_dttm")).dt.total_seconds() / 86400.0)
             > min_los_days
         )
         .pipe(record, f"Length of stay over {min_los_days:g} days",
-              reason=f"Length of stay ≤ {min_los_days:g} days")
+              reason=("Discharged at or before the admission time" if min_los_days == 0
+                      else f"Length of stay of {min_los_days:g} days or less"))
         .select([
             "hospitalization_id", "patient_id", "admission_dttm", "discharge_dttm",
             "age_at_admission", "sex_category", "race_category", "ethnicity_category",
@@ -467,8 +468,8 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
         cohort = cohort.filter(pl.col(JOIN_ID).is_in(kept)).pipe(
             record, f"Admitted and discharged {BENCHMARK_WINDOW_START} "
                     f"to {BENCHMARK_WINDOW_END}",
-            reason=f"Outside the benchmark window ({BENCHMARK_WINDOW_START} "
-                   f"to {BENCHMARK_WINDOW_END})",
+            reason=f"Admitted or discharged outside {BENCHMARK_WINDOW_START} "
+                   f"to {BENCHMARK_WINDOW_END}",
             box="ICU encounters in the benchmark window")
 
     # Keep ADT at ENCOUNTER grain, not cohort grain. Trimming it to the cohort's

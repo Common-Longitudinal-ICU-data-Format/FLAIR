@@ -38,10 +38,10 @@ be recovered by subtraction. The cohort itself (`cohort.parquet`) is written to
 1. The last main box equals the number of encounters in `cohort.parquet`.
 2. The outcome box adds up to the last main box.
 3. Training plus test encounters add up to the last main box.
-4. For MIMIC, the test box says "Split by patient" and no patient is in both
-   arms. Other sites say "Split by date" and report the patients in both arms.
+4. The test box ends with "Patients also in the training set". For MIMIC it is
+   0 (split by patient). Other sites are split by date and report the number.
 5. Read the footnotes and the console warnings (next section).
-6. Extubation task only: read the "Finding the extubation" footnote. It gives
+6. Extubation task only: read the "During the first ventilation" footnote. It gives
    three encounter counts for the first ventilation, also in `table1.json`
    under `flow.counts`:
    - rows with an unknown device (`Other`) that were skipped;
@@ -84,3 +84,12 @@ through `flair_benchmark.features.point_in_time(events, cohort)`, which keeps
 only events at or before each row's `prediction_dttm`, and build the model
 matrix from `model_inputs(cohort)`. Nothing forces a submission to do this yet;
 it is the known open gap in the ADR.
+
+## How the diagram is drawn
+
+The style follows the flow diagrams printed by medical journals (JAMA Network
+house style): the count first in bold, then a plain label, sub-counts indented
+under their parent, grey boxes, no colour, no bullets, no "n =". A criterion
+that excluded nobody is listed with a count of 0. The wording has no
+semicolons. The drawing code is `_flow_fig` in `flair_benchmark/report/_viz.py`.
+The words come from the `FLOW` dictionaries in each task file.

@@ -133,7 +133,7 @@ def build(flair_config: str) -> pl.DataFrame:
     outcome(df, ENCOUNTER_FLOW["outcomes"], [
         ("Died in hospital", disp == "expired"),      # CLIF "Expired"
         ("Discharged to hospice", disp == "hospice"),  # CLIF "Hospice"
-        ("Discharged alive, other destination", pl.lit(True)),
+        ("Discharged alive to another destination", pl.lit(True)),
     ])
 
     df = assign_split(df, cfg["site"], admission_col="prediction_dttm").pipe(

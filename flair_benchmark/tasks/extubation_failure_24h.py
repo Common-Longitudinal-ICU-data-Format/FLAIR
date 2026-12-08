@@ -164,14 +164,13 @@ FLOW = {
     "ventilated": "Received invasive mechanical ventilation",
     "x_not_ventilated": "No invasive mechanical ventilation",
     "x_prior_trach": "Tracheostomy before the first ventilation",
-    "x_still_ventilated": "First ventilation ended in death or discharge on the ventilator",
-    "x_trach_closed": "First ventilation ended by tracheostomy",
-    "x_short": f"First ventilation < {MIN_IMV_HOURS} h",
-    "x_comfort": "Comfort-care extubation (allow natural death)",
-    "extubated": "First planned extubation",
-    "x_unobservable": (f"Discharged alive < {HORIZON_HOURS} h after extubation, "
-                       "not reintubated (outcome not observable)"),
-    "cohort": f"Extubations with an observable {HORIZON_HOURS} h outcome",
+    "x_still_ventilated": "Died or were discharged on the ventilator",
+    "x_trach_closed": "Received a tracheostomy during the first ventilation",
+    "x_short": f"First ventilation shorter than {MIN_IMV_HOURS} h",
+    "x_comfort": "Extubated to comfort care",
+    "extubated": "Had a first planned extubation",
+    "x_unobservable": f"Discharged alive within {HORIZON_HOURS} h without reintubation",
+    "cohort": f"Extubations with a known {HORIZON_HOURS} h outcome",
     "outcomes": f"Outcome within {HORIZON_HOURS} h of extubation",
 }
 
@@ -252,12 +251,12 @@ def _note_skipped_rows(episodes: pl.DataFrame) -> None:
         )
     }
     if any(v != 0 for v in shown.values()):
-        note("Finding the extubation: unknown-device rows were skipped in "
-             f"{shown['skipped_unknown_device']} encounters and tracheostomy-collar rows "
-             f"without the tracheostomy flag in {shown['skipped_trach_collar']}; an "
-             "off-ventilator row followed by ventilation within "
-             f"{EXTUB_WINDOW_MIN_DEFAULT} minutes was not counted as an extubation in "
-             f"{shown['extubation_cancelled']}.")
+        note("During the first ventilation, records with an unknown respiratory device "
+             f"were skipped in {shown['skipped_unknown_device']} encounters. "
+             "Tracheostomy collar records without the tracheostomy flag were skipped in "
+             f"{shown['skipped_trach_collar']} encounters. A record off the ventilator "
+             f"followed by ventilation within {EXTUB_WINDOW_MIN_DEFAULT} minutes was not "
+             f"counted as an extubation in {shown['extubation_cancelled']} encounters.")
 
 
 def build(flair_config: str) -> pl.DataFrame:

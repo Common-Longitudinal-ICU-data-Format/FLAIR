@@ -485,6 +485,7 @@ def test_t3_reports_how_many_encounters_had_skipped_device_rows(monkeypatch):
     assert by_label["First ventilation: a Trach Collar row without the tracheostomy flag "
                     "was skipped"] == 0
     assert strobe.flow(suppressed=False)["counts"][0]["n_encounters"] == 2
-    (line,) = [n for n in flow["notes"] if n.startswith("Finding the extubation")]
-    assert "skipped in <10 encounters" in line
+    (line,) = [n for n in flow["notes"] if n.startswith("During the first ventilation")]
+    assert "were skipped in <10 encounters" in line
+    assert ";" not in line
 

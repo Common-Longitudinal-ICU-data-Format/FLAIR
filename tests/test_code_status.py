@@ -68,13 +68,14 @@ def test_the_flow_notes_how_many_encounters_had_a_recorded_code_status():
                        "code_status_recorded": [True] * 30 + [False] * 10})
     cs.note_code_status_coverage(df, table_present=True)
     assert strobe.flow()["notes"] == [
-        "Code status was recorded for 30 of 40 encounters at the prediction time; "
-        "an encounter with none counts as full code."]
+        "Code status was recorded for 30 of 40 encounters at the prediction time. "
+        "Encounters without a recorded code status were treated as full code."]
 
     strobe.reset()
     cs.note_code_status_coverage(df, table_present=False)
     assert strobe.flow()["notes"] == [
-        "No code status records at this site: the comfort-care exclusion was not applied."]
+        "This site has no code status records, so the comfort-care exclusion was not "
+        "applied."]
 
 
 def test_the_coverage_note_never_reveals_a_small_count():
@@ -84,7 +85,7 @@ def test_the_coverage_note_never_reveals_a_small_count():
     cs.note_code_status_coverage(df, table_present=True)
     assert strobe.flow()["notes"] == [
         "Code status was recorded for all but <10 of 40 encounters at the prediction "
-        "time; an encounter with none counts as full code."]
+        "time. Encounters without a recorded code status were treated as full code."]
 
 
 def test_the_coverage_note_never_reveals_a_small_cohort_size():
@@ -96,7 +97,7 @@ def test_the_coverage_note_never_reveals_a_small_cohort_size():
     cs.note_code_status_coverage(df, table_present=True)
     (note,) = strobe.flow()["notes"]
     assert "5" not in note and "2" not in note and "3" not in note
-    assert "<10" in note
+    assert "fewer than 10 encounters" in note
 
 
 def test_an_empty_code_status_table_in_the_wrong_shape_stops_the_build(monkeypatch):

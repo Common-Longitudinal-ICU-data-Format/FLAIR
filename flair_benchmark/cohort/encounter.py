@@ -60,8 +60,8 @@ FLOW = {
     "x_died_before_first": f"Died before the first {PRED_HOUR:02d}:00 prediction",
     "x_left_before_first": (f"Left the ICU alive before the first {PRED_HOUR:02d}:00 "
                             "prediction"),
-    "cohort": f"ICU encounters with ≥ 1 daily {PRED_HOUR:02d}:00 prediction",
-    "outcomes": "Encounter outcome",
+    "cohort": f"ICU encounters with at least one {PRED_HOUR:02d}:00 prediction",
+    "outcomes": "Hospital outcome",
 }
 
 # Columns every consumer (Task 1 / Task 2) needs out of the grid.

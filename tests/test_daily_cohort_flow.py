@@ -98,7 +98,7 @@ def test_mortality_outcome_box_separates_death_hospice_and_other(stub_clif):
     assert outcomes[0]["categories"] == [
         {"label": "Died in hospital", "n_encounters": 1},
         {"label": "Discharged to hospice", "n_encounters": 1},
-        {"label": "Discharged alive, other destination", "n_encounters": 2},
+        {"label": "Discharged alive to another destination", "n_encounters": 2},
     ]
 
 
@@ -107,7 +107,7 @@ def test_ltac_outcome_box_shows_deaths_as_a_competing_outcome(stub_clif):
     assert outcomes[0]["categories"] == [
         {"label": "Discharged to a long-term acute care (LTAC) hospital", "n_encounters": 1},
         {"label": "Died in hospital or discharged to hospice", "n_encounters": 2},
-        {"label": "Discharged alive, other destination", "n_encounters": 1},
+        {"label": "Discharged alive to another destination", "n_encounters": 1},
     ]
 
 

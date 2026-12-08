@@ -348,7 +348,7 @@ def report_trach_flag_unused(resp: pl.DataFrame) -> None:
         "never 1. Tracheostomy patients cannot be identified at this site; fill "
         "the CLIF `tracheostomy` column.", stacklevel=2)
     strobe.note("Tracheostomy collar is recorded at this site but the tracheostomy "
-                "flag is never set; tracheostomy patients could not be identified.")
+                "flag is never set. Tracheostomy patients could not be identified.")
 
 
 def _empty_episodes_frame(resp: pl.DataFrame) -> pl.DataFrame:

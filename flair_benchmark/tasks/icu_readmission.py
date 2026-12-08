@@ -62,11 +62,10 @@ FLOW = {
     "first_icu": "First ICU stay identified",
     "x_no_first_icu": "No first ICU stay identified",
     "x_died_in_icu": "Died during the first ICU stay",
-    "x_discharged_from_icu": "Discharged from the hospital directly from the ICU",
-    "x_short_icu": f"First ICU stay < {MIN_ICU_STAY_HOURS} h",
-    "x_not_ward": ("Transferred to step-down or another non-ward unit "
-                   "(not eligible: readmission is a ward-to-ICU transfer)"),
-    "x_comfort": "Comfort care (allow natural death) at ICU discharge",
+    "x_discharged_from_icu": "Discharged from hospital directly from the ICU",
+    "x_short_icu": f"First ICU stay shorter than {MIN_ICU_STAY_HOURS} h",
+    "x_not_ward": "Transferred to step-down or another non-ward unit",
+    "x_comfort": "Comfort care at ICU discharge",
     "cohort": "ICU survivors transferred to a ward",
     "outcomes": "Outcome during the same hospitalization",
 }

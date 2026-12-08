@@ -20,7 +20,7 @@ Words used in the code, the cohort flow diagrams and the paper. Use these, not s
 | **mCIDE** | CLIF's minimum Common ICU Data Elements: the fixed list of category values each column may hold. The cohort code matches only these values, ignoring letter case and surrounding spaces (`norm_category`). |
 | **Code status in effect** | The latest code status recorded in this hospitalization at or before the prediction time. Missing means full code. |
 | **LTAC** | Long-term acute care hospital. (CLIF's category value is spelled "LTACH"; prose uses LTAC.) |
-| **Exclusion** (`reason`) | A recorded step that removes encounters; one line in the red box of the flow diagram. |
+| **Exclusion** (`reason`) | A recorded step that removes encounters. One row in an exclusion box of the flow diagram. |
 | **Box** (`box`) | A recorded step that starts a main box in the flow diagram. |
 | **Outcome box** | Encounters in the analytic cohort, by final outcome; the categories add up to the cohort. |
 | **Split by patient / by date** | MIMIC is split at random by patient; other sites by date (oldest 75% train). |

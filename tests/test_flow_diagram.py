@@ -54,35 +54,77 @@ def table1():
     }
 
 
-def test_main_boxes_show_the_population_and_its_unit(table1):
-    svg = flow_svg(table1)
-    assert "All hospitalizations" in svg and "n = 400 hospitalizations" in svg
-    assert "ICU encounters" in svg and "n = 170 encounters · 150 patients" in svg
-    assert "ICU survivors transferred to a ward" in svg
+def _box(table1, kind, first_label):
+    """The rows (count, label, level) of the box whose first row has this label."""
+    from flair_benchmark.report._viz import _flow_blocks
+    for b in _flow_blocks(table1):
+        rows = b["rows"] if "rows" in b else None
+        if b["kind"] == kind and rows and rows[0][1].startswith(first_label):
+            return rows
+    raise AssertionError(f"no {kind} box starting {first_label!r}")
 
 
-def test_joining_admissions_is_shown_as_a_merge_not_an_exclusion(table1):
+def test_main_boxes_put_the_count_first_then_the_patients(table1):
+    """Journal style: "170 ICU encounters", with patients as a sub-count."""
+    assert _box(table1, "main", "All hospitalizations") == [
+        (400, "All hospitalizations", 0), (300, "Patients", 1)]
+    rows = _box(table1, "main", "ICU encounters")
+    assert rows[0] == (170, "ICU encounters", 0)
+    assert (150, "Patients", 1) in rows
     svg = flow_svg(table1)
-    assert "180 hospitalizations; 10 joined (&lt; 6 h apart)" in svg
+    assert ">170<" in svg and ">ICU encounters<" in svg
+    assert "n = " not in svg
+
+
+def test_joining_admissions_is_a_sub_count_of_the_encounter_box_not_an_exclusion(table1):
+    rows = _box(table1, "main", "ICU encounters")
+    assert (180, "Hospitalizations, combined if under 6 h apart", 1) in rows
 
 
 def test_exclusions_between_two_boxes_share_one_box_with_a_total(table1):
-    svg = flow_svg(table1)
-    assert "Excluded (n = 70)" in svg
-    assert "Died during the first ICU stay" in svg and ">50<" in svg
-    assert "Transferred to step-down" in svg and ">20<" in svg
+    from flair_benchmark.report._viz import _flow_blocks
+    third = [b for b in _flow_blocks(table1) if b["kind"] == "exclude"][2]
+    assert third["rows"] == [
+        (70, "Excluded", 0),
+        (50, "Died during the first ICU stay", 1),
+        (20, "Transferred to step-down", 1)]
 
 
-def test_criteria_that_excluded_nobody_become_a_footnote(table1):
-    svg = flow_svg(table1)
-    assert "Also checked, none excluded: Age &lt; 18" in svg
+def test_a_single_reason_is_printed_on_one_row(table1):
+    from flair_benchmark.report._viz import _flow_blocks
+    first = next(b for b in _flow_blocks(table1) if b["kind"] == "exclude")
+    assert first["rows"] == [(200, "Excluded (no ICU stay)", 0)]
+
+
+def test_criteria_that_excluded_nobody_are_listed_with_a_zero(table1):
+    from flair_benchmark.report._viz import _flow_blocks
+    second = [b for b in _flow_blocks(table1) if b["kind"] == "exclude"][1]
+    assert second["rows"] == [(20, "Excluded", 0), (0, "Age < 18", 1),
+                              (20, "Length of stay ≤ 0 days", 1)]
 
 
 def test_outcome_and_split_boxes_report_events_and_patient_overlap(table1):
+    from flair_benchmark.report._viz import _flow_blocks
+    blocks = _flow_blocks(table1)
+    outcome = next(b for b in blocks if b["kind"] == "outcome")
+    assert outcome["rows"] == [(None, "Outcome during the same hospitalization", 0),
+                               (20, "ICU readmission (20.0%)", 1),
+                               (80, "No event (80.0%)", 1)]
+    train, test = next(b for b in blocks if b["kind"] == "split")["arms"]
+    assert train[0] == (75, "Training set (75%)", 0)
+    assert test[0] == (25, "Test set (25%)", 0)
+    assert test[-1] == (0, "Patients also in the training set", 1)
+
+
+def test_the_drawing_has_no_semicolons_bullets_or_colour(table1):
+    """House rule for the diagram text, and the journal look: grey boxes only."""
+    import html
+    import re
+    table1["flow"]["notes"] = ["Code status was recorded for 10 of 20 encounters."]
     svg = flow_svg(table1)
-    assert "ICU readmission" in svg and "No event" in svg
-    assert "Training (75%)" in svg and "Test (25%)" in svg
-    assert "Split by patient: 0 patients in both arms" in svg
+    words = html.unescape(" ".join(re.findall(r">([^<>]+)</text>", svg)))
+    assert words and ";" not in words and "•" not in words and "·" not in words
+    assert "#c8001f" not in svg
 
 
 def test_split_summary_counts_events_and_patients_seen_in_training():
@@ -109,13 +151,13 @@ def test_title_uses_the_readable_task_name_and_site(table1):
     table1["flow"]["title"] = "ICU readmission or death after ward transfer"
     table1["flow"]["site"] = "mimic"
     svg = flow_svg(table1)
-    assert "ICU readmission or death after ward transfer · mimic" in svg
+    assert "ICU readmission or death after ward transfer, MIMIC" in svg
     assert "icu_readmission" not in svg
 
 
-def test_a_check_that_excluded_nobody_is_footnoted_above_the_box_it_defines():
+def test_a_check_that_excluded_nobody_is_listed_above_the_box_it_defines():
     """The benchmark-window step defines the 'in the benchmark window' box. When
-    it excludes nobody, the two boxes merge and the footnote belongs to the
+    it excludes nobody, the two boxes merge and its zero row belongs to the
     exclusion box ABOVE the merged box, not to the task's exclusions below it."""
     strobe.reset()
     hosp = pl.DataFrame({"hospitalization_id": [f"h{i}" for i in range(300)],
@@ -133,8 +175,8 @@ def test_a_check_that_excluded_nobody_is_footnoted_above_the_box_it_defines():
 
     assert ">ICU encounters<" not in svg                      # merged, drawn once
     assert "ICU encounters in the benchmark window" in svg
-    footnote = svg.index("Also checked, none excluded: Outside the benchmark window")
-    assert svg.index("Age &lt; 18") < footnote < svg.index("ICU encounters in the benchmark")
+    zero_row = svg.index("Outside the benchmark window")
+    assert svg.index("Age &lt; 18") < zero_row < svg.index("ICU encounters in the benchmark")
 
 
 def _labelled(n_event: int, n_total: int, n_test_events: int = 0) -> pl.DataFrame:

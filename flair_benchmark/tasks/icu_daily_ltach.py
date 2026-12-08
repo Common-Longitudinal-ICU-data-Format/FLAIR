@@ -136,7 +136,7 @@ def build(flair_config: str) -> pl.DataFrame:
          pl.col(META["label_column"]) == 1),
         ("Died in hospital or discharged to hospice",
          disp.is_in([v.lower() for v in DEATH_OR_HOSPICE])),
-        ("Discharged alive, other destination", pl.lit(True)),
+        ("Discharged alive to another destination", pl.lit(True)),
     ])
 
     df = assign_split(df, cfg["site"], admission_col="prediction_dttm").pipe(

@@ -233,7 +233,8 @@ def test_the_drawn_diagram_matches_the_cohort_build_returned(built):
     n = out.height
     events = int(out[t5.META["label_column"]].sum())
     readmitted = int(out["label_icu_readmission"].sum())
-    assert f"n = {n} encounters · {out['patient_id'].n_unique()} patients" in svg
-    assert f">{readmitted} ({100 * readmitted / n:.1f}%)<" in svg
-    assert f">{events - readmitted} ({100 * (events - readmitted) / n:.1f}%)<" in svg
+    assert f">{n}<" in svg and f">{out['patient_id'].n_unique()}<" in svg
+    assert f">{readmitted}<" in svg
+    assert f">ICU readmission ({100 * readmitted / n:.1f}%)<" in svg
+    assert f">{events - readmitted}<" in svg
     assert "Code status was recorded for" in svg
