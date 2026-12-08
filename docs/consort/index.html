@@ -1717,7 +1717,7 @@ z
 <tr><td>LTAC discharge</td><td><code>discharge_category</code> = <code>Long Term Care Hospital (LTACH)</code></td></tr>
 <tr><td>On the ventilator</td><td><code>device_category</code> = <code>IMV</code></td></tr>
 <tr><td>Tube is out</td><td><code>device_category</code> = <code>NIPPV</code>, <code>CPAP</code>, <code>High Flow NC</code>, <code>Face Mask</code>, <code>Nasal Cannula</code> or <code>Room Air</code>. <code>Other</code> and <code>Trach Collar</code> rows are skipped.</td></tr>
-<tr><td>Tracheostomy</td><td><code>tracheostomy</code> = 1 only. No device category and no device name is read.</td></tr>
+<tr><td>Tracheostomy</td><td><code>tracheostomy</code> = 1 only; the device category and the device name are not read.</td></tr>
 <tr><td>Lab timing</td><td>Lab events are timed by <code>lab_result_dttm</code>, the time the value was available.</td></tr>
 </tbody></table>
 <h3>Letter case, odd names and CLIF 3.0</h3>
@@ -1734,7 +1734,7 @@ z
 <h3>Decisions on these two points (7 December 2026)</h3>
 <table class="rev"><thead><tr><th>Question</th><th>Decision</th></tr></thead><tbody>
 <tr><td>What is comfort care?</td><td><code>code_status_category</code> = <code>AND</code>, and only that.</td></tr>
-<tr><td>A record named comfort care but not coded <code>AND</code></td><td>The run continues with a warning and a footnote. Nobody is excluded on the name.</td></tr>
+<tr><td>A record named comfort care but not coded <code>AND</code></td><td>The run continues with a warning and a footnote, and the name excludes nobody.</td></tr>
 <tr><td>What ends a ventilation?</td><td>Only a named off-ventilator device. An unknown device (<code>Other</code>) is skipped.</td></tr>
 <tr><td>What is a tracheostomy?</td><td>The CLIF <code>tracheostomy</code> flag = 1, and only that. <code>Trach Collar</code> without the flag is skipped.</td></tr>
 <tr><td>The 30-minute confirmation window</td><td>Kept. A reintubation within 30 minutes of tube removal is not captured; this is a stated limitation.</td></tr>
@@ -1752,7 +1752,7 @@ z
 <tr><td data-l="">A repeated prediction ID could merge two rows</td><td data-l="">Fixed. The guard refuses repeated or blank IDs.</td></tr>
 <tr><td data-l="">A death stamped at the extubation minute was dropped</td><td data-l="">Fixed. It counts as a failure.</td></tr>
 <tr><td data-l="">Two code-status orders at the same minute depended on row order</td><td data-l="">Fixed. Comfort care wins.</td></tr>
-<tr><td data-l="">An unreadable code-status table was treated as “everyone is full code”</td><td data-l="">Fixed. Only a missing table is tolerated, and the diagram says so.</td></tr>
+<tr><td data-l="">An unreadable code-status table was treated as “everyone is full code”</td><td data-l="">Fixed: a missing table is the one case tolerated, and the diagram says so.</td></tr>
 <tr><td data-l="">Split tests accepted the fallback; no end-to-end diagram test</td><td data-l="">Fixed. Tests now cover both.</td></tr>
 <tr><td data-l="">Code status ignored earlier hospitalizations of a stitched encounter</td><td data-l="">Not a defect. The window already starts at the encounter's first admission.</td></tr>
 <tr><td data-l="">The event-table export can be used without the prediction-time cut</td><td data-l="">Real, not closed. See “Still open”.</td></tr>
@@ -1767,7 +1767,7 @@ z
 <tr><td data-l="">The comfort-care name check matched “Discomfort”</td><td data-l="">Fixed.</td></tr>
 <tr><td data-l="">The 30-minute window reads rows after the prediction time</td><td data-l="">Kept by decision. No feature reads those rows; the limitation and a per-site count are now reported.</td></tr>
 <tr><td data-l="">Stepwise counts allow a masked count to be recovered by subtraction</td><td data-l="">Kept by decision (see “What was decided”).</td></tr>
-<tr><td data-l="">A loader called with a column projection skips the CLIF value check</td><td data-l="">Not changed. No code path does this today.</td></tr>
+<tr><td data-l="">A loader called with a column projection skips the CLIF value check</td><td data-l="">Not changed, because no code path does this today.</td></tr>
 <tr><td data-l="">A death after leaving the ICU alive but before 07:00 is labelled “died before the first prediction”</td><td data-l="">Not changed. The wording is true.</td></tr>
 </tbody></table>
 </section>
