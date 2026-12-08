@@ -49,5 +49,6 @@ def test_render_strobe_pngs(tmp_path):
         "metadata": {"task": "toy"},
     }
     paths = render_strobe_pngs(table1, tmp_path)
-    assert [p.name for p in paths] == ["strobe.png", "strobe_attrition.png"]
+    assert [p.name for p in paths] == ["strobe.png", "strobe.svg", "strobe.pdf",
+                                      "strobe_attrition.png"]
     assert all(p.stat().st_size > 0 for p in paths)

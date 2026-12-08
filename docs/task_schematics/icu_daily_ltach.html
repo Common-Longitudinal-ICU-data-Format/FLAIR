@@ -66,7 +66,8 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
     Let \(\texttt{disp}_i = \texttt{lower}(\texttt{strip}(\texttt{discharge\_category}_i))\).
     For \(d\) in the daily 07:00 decision grid \(D_i\):
   </p>
-  \[ y_i(d) = \mathbb{1}\!\left[\,\texttt{disp}_i\ \text{matches regex}\ \texttt{ltach|long.?term}\,\right]. \]
+  \[ y_i(d) = \mathbb{1}\!\left[\,\texttt{disp}_i = \texttt{"long term care hospital (ltach)"}\,\right], \]
+  the CLIF 2.1 mCIDE value <code>Long Term Care Hospital (LTACH)</code>, matched exactly.
   <ul>
     <li>The label is constant across all rows of \(H_i\) (the eventual disposition
         is a single encounter-level fact broadcast to every grid point).</li>
@@ -102,7 +103,7 @@ flowchart TD
   ps["pred_start = trunc(ICU₁ start, 1d) + 1d + 7h"]
   pp["pred_stop = min(coalesce(ICU₁ end, discharge), discharge, death)"]
   grid["daily 07:00 grid<br/>d ∈ [pred_start, pred_stop), step = 24h"]
-  label["broadcast label_ltach<br/>y=1 iff disp matches ltach|long.?term<br/>(Expired / Home / null / Still Admitted ⇒ 0)"]
+  label["broadcast label_ltach<br/>y=1 iff disp = Long Term Care Hospital (LTACH)<br/>(Expired / Home / null / Still Admitted ⇒ 0)"]
   split["train/test split<br/>(temporal; random 75/25 for site=mimic)"]
   out(["output parquet<br/>(label_ltach, window_number,<br/>prediction_id, prediction_dttm, split,<br/>window_end_dttm (evaluation only))"])
   xicu["EXCLUDE: no ICU ADT"]
@@ -116,7 +117,7 @@ flowchart TD
   class out outc
     </pre>
     <p class="caption">Shared T1/T2 pipeline. The label box is parameterized: T2
-      emits \(y=1\) iff disp matches <code>ltach|long.?term</code>. Everything else
+      emits \(y=1\) iff disp is the CLIF value <code>Long Term Care Hospital (LTACH)</code>. Everything else
       — cohort filters, ICU timing, pred_start/pred_stop, the daily 07:00 grid, the
       train/test split, the parquet schema — is identical to T1.</p>
   </div>
@@ -128,9 +129,9 @@ flowchart TD
     A reader scanning the supplement should find one document per FLAIR task, with
     its own META, label rule, and prevalence numbers. The shared build pipeline is a
     convenience of implementation, not a property of the task definition: a future
-    revision of T2's regex (e.g. if the <code>discharge_category</code> taxonomy splits
+    revision of T2's label value (e.g. if the <code>discharge_category</code> taxonomy splits
     LTACH from other long-term destinations more finely) would not affect T1. The
-    regex is fixed in <code>icu_daily_ltach.py</code>; changing it changes the task
+    value is fixed in <code>icu_daily_ltach.py</code> (<code>LTAC_DISCHARGE</code>); changing it changes the task
     definition and its audit hash.
   </p>
 
@@ -147,9 +148,10 @@ flowchart TD
     LTACH transfer is a planned, resource-intensive disposition decision
     <a class="cite" href="references.html#ref-kahn2010ltach">[Kahn&nbsp;2010]</a>.
     The task's clinical action (<code>META["clinical_action"]</code>) is to
-    <strong>early rehabilitation and care-transition planning</strong>: a morning
-    prediction of an LTACH-bound trajectory flags patients for whom rehabilitation and
-    discharge-destination planning should start early.
+    <strong>LTAC transfer planning</strong>: a morning
+    prediction of an LTAC-bound trajectory flags patients for whom the transfer
+    (referral, insurance authorization, family discussion) should be planned early.
+    Patients admitted with a tracheostomy stay in the cohort.
   </p>
 
   <h4>Why an unconditional cohort</h4>

@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import polars as pl
+import pytest
 
 from flair_benchmark.tasks import extubation_failure_24h as t3
 
@@ -11,114 +12,128 @@ def _dt(day: int, hour: int) -> datetime:
     return datetime(2020, 1, day, hour)
 
 
-def test_t3_labels_reintubation_only_and_drops_death_only(monkeypatch):
-    join_ids = ["e_reint", "e_death", "e_ok", "e_censor", "e_both"]
-    hosp_ids = [f"h_{join_id}" for join_id in join_ids]
+@pytest.fixture(autouse=True)
+def _no_code_status(monkeypatch):
+    """Default: the site has no code_status table (everyone counts as full code)."""
+    monkeypatch.setattr(t3, "load_code_status",
+                        lambda *_a, **_k: pl.DataFrame(schema={
+                            "patient_id": pl.Utf8, "start_dttm": pl.Datetime("us"),
+                            "code_status_category": pl.Utf8}))
 
-    cohort = pl.DataFrame(
-        {
-            "hospitalization_id": hosp_ids,
-            "hospitalization_join_id": join_ids,
-        }
-    )
 
-    attrs = pl.DataFrame(
-        {
-            "hospitalization_join_id": join_ids,
-            "hospitalization_id": hosp_ids,
-            "patient_id": [f"p_{join_id}" for join_id in join_ids],
-            "death_dttm": [None, _dt(1, 20), None, None, _dt(1, 21)],
-            "discharge_dttm": [_dt(3, 10), _dt(1, 21), _dt(3, 10), _dt(1, 20), _dt(3, 10)],
-            "age_at_admission": [65, 66, 67, 68, 69],
-            "sex_category": ["female", "male", "female", "male", "female"],
-            "race_category": ["unknown"] * 5,
-            "ethnicity_category": ["unknown"] * 5,
-        },
-        schema={
-            "hospitalization_join_id": pl.Utf8,
-            "hospitalization_id": pl.Utf8,
-            "patient_id": pl.Utf8,
-            "death_dttm": pl.Datetime,
-            "discharge_dttm": pl.Datetime,
-            "age_at_admission": pl.Int64,
-            "sex_category": pl.Utf8,
-            "race_category": pl.Utf8,
-            "ethnicity_category": pl.Utf8,
-        },
-    )
+def _build_cases(monkeypatch, cases: dict, code_status: dict | None = None,
+                 sentinel_only: tuple = ()):
+    """cases: join_id -> (death, discharge, reintubation_start | None).
 
-    idx = pl.DataFrame(
-        {
-            "hospitalization_id": hosp_ids,
-            "hospitalization_join_id": join_ids,
-        }
-    )
+    Every case has one 50 h ventilation episode ending (extubation) at _dt(1, 10).
+    sentinel_only: encounters with a tracheostomy and NO ventilation episode
+    (detect_imv_episodes emits episode_index 0 for them).
+    """
+    from flair_benchmark.cohort import strobe
 
-    resp = pl.DataFrame(
-        {
-            "hospitalization_id": hosp_ids,
-            "hospitalization_join_id": join_ids,
-            "device_category": ["nasal cannula"] * 5,
-            "recorded_dttm": [_dt(1, 10)] * 5,
-        }
-    )
-
-    episode_rows = []
-    for join_id in join_ids:
-        episode_rows.append(
-            {
-                "hospitalization_id": join_id,
-                "episode_index": 1,
-                # 50h of IMV — clears MIN_IMV_HOURS. Only the START moves; the end
-                # stays at _dt(1, 10) so every downstream timestamp (deaths,
-                # discharges, the split boundary) keeps its original meaning.
-                "episode_start_dttm": datetime(2019, 12, 30, 8),
-                "episode_end_dttm": _dt(1, 10),
-                "is_pre_existing_trach": False,
-            }
-        )
-    for join_id in ["e_reint", "e_both"]:
-        episode_rows.append(
-            {
-                "hospitalization_id": join_id,
-                "episode_index": 2,
-                "episode_start_dttm": _dt(1, 20),
-                "episode_end_dttm": _dt(1, 23),
-                "is_pre_existing_trach": False,
-            }
-        )
-    episodes = pl.DataFrame(episode_rows)
+    join_ids = list(cases) + list(sentinel_only)
+    hosp_ids = [f"h_{j}" for j in join_ids]
+    cohort = pl.DataFrame({"hospitalization_id": hosp_ids,
+                           "hospitalization_join_id": join_ids})
+    attrs = pl.DataFrame({
+        "hospitalization_join_id": list(cases),
+        "hospitalization_id": [f"h_{j}" for j in cases],
+        "patient_id": [f"p_{j}" for j in cases],
+        "admission_dttm": [datetime(2019, 12, 29, 0)] * len(cases),
+        "death_dttm": [c[0] for c in cases.values()],
+        "discharge_dttm": [c[1] for c in cases.values()],
+        "age_at_admission": [65] * len(cases),
+        "sex_category": ["female"] * len(cases),
+        "race_category": ["unknown"] * len(cases),
+        "ethnicity_category": ["unknown"] * len(cases),
+    }, schema_overrides={"death_dttm": pl.Datetime("us"),
+                         "admission_dttm": pl.Datetime("us"),
+                         "discharge_dttm": pl.Datetime("us")})
+    idx = pl.DataFrame({"hospitalization_id": hosp_ids,
+                        "hospitalization_join_id": join_ids})
+    resp = pl.DataFrame({"hospitalization_id": hosp_ids,
+                         "hospitalization_join_id": join_ids,
+                         "device_category": ["nasal cannula"] * len(join_ids),
+                         "recorded_dttm": [_dt(1, 10)] * len(join_ids)})
+    rows = []
+    for j, (_d, _dc, reint) in cases.items():
+        rows.append({"hospitalization_id": j, "episode_index": 1,
+                     "episode_start_dttm": datetime(2019, 12, 30, 8),
+                     "episode_end_dttm": _dt(1, 10), "is_pre_existing_trach": False})
+        if reint is not None:
+            rows.append({"hospitalization_id": j, "episode_index": 2,
+                         "episode_start_dttm": reint,
+                         "episode_end_dttm": reint + timedelta(hours=3),
+                         "is_pre_existing_trach": False})
+    for j in sentinel_only:
+        rows.append({"hospitalization_id": j, "episode_index": 0,
+                     "episode_start_dttm": None, "episode_end_dttm": None,
+                     "is_pre_existing_trach": True})
+    episodes = pl.DataFrame(rows, schema_overrides={
+        "episode_start_dttm": pl.Datetime("us"), "episode_end_dttm": pl.Datetime("us")})
 
     monkeypatch.setattr(t3, "read_flair_config", lambda _: {"site": "test"})
     monkeypatch.setattr(t3, "base_icu_cohort", lambda _: (cohort, pl.DataFrame()))
     monkeypatch.setattr(t3, "load_or_build_encounter_index", lambda *_: idx)
-    monkeypatch.setattr(t3, "load_respiratory_support", lambda *_args, **_kwargs: resp)
+    monkeypatch.setattr(t3, "load_respiratory_support", lambda *_a, **_k: resp)
     monkeypatch.setattr(t3, "detect_imv_episodes", lambda _: episodes)
     monkeypatch.setattr(t3, "encounter_attributes", lambda *_: attrs)
-
+    if code_status is not None:
+        cs = pl.DataFrame([{"patient_id": f"p_{j}", "start_dttm": t,
+                            "code_status_category": c}
+                           for j, entries in code_status.items() for t, c in entries],
+                          schema_overrides={"start_dttm": pl.Datetime("us")})
+        monkeypatch.setattr(t3, "load_code_status", lambda *_a, **_k: cs)
+    strobe.reset()
     out = t3.build("unused.json")
-    labels = {
-        row["hospitalization_join_id"]: row[t3.META["label_column"]]
-        for row in out.to_dicts()
-    }
+    return out, strobe.steps(suppressed=False)
 
-    assert labels == {
-        "e_reint": 1,
-        "e_ok": 0,
-        "e_both": 1,
-    }
-    assert "e_death" not in labels
-    assert "e_censor" not in labels
 
-    # prediction_dttm leads the extubation by PREDICTION_LEAD_MINUTES and is the
-    # data boundary. A "should we extubate?" model must not see the
-    # respiratory_support row that announces the extubation; the lead is what
-    # keeps it out. There is no separate cutoff column (tasks/_finalize.py).
+# extubation at _dt(1, 10); the 24 h window closes at _dt(2, 10)
+CASES = {
+    "e_reint": (None, _dt(3, 10), _dt(1, 20)),
+    "e_death": (_dt(1, 20), _dt(1, 21), None),        # died, not reintubated
+    "e_ok": (None, _dt(3, 10), None),
+    "e_censor": (None, _dt(1, 20), None),             # left alive before 24 h
+    "e_both": (_dt(1, 21), _dt(3, 10), _dt(1, 20)),
+    "e_comfort": (_dt(1, 15), _dt(1, 16), None),      # comfort care before extubation
+    "e_dni": (_dt(1, 18), _dt(1, 19), None),          # DNI: stays in, death = failure
+}
+CODE_STATUS = {
+    "e_comfort": [(datetime(2019, 12, 31, 8), "Full"), (_dt(1, 9), "AND")],
+    "e_dni": [(datetime(2019, 12, 31, 8), "DNR/DNI")],
+}
+
+
+def test_t3_failure_is_reintubation_or_death_within_24h(monkeypatch):
+    out, _ = _build_cases(monkeypatch, CASES, CODE_STATUS)
+    labels = dict(zip(out["hospitalization_join_id"].to_list(),
+                      out[t3.META["label_column"]].to_list()))
+    assert labels == {"e_reint": 1, "e_death": 1, "e_ok": 0, "e_both": 1, "e_dni": 1}
+
+
+def test_t3_only_comfort_care_before_extubation_excludes(monkeypatch):
+    out, _ = _build_cases(monkeypatch, CASES, CODE_STATUS)
+    kept = set(out["hospitalization_join_id"].to_list())
+    assert "e_comfort" not in kept and "e_dni" in kept
+    assert "e_censor" not in kept                     # outcome not observable
+
+
+def test_t3_prediction_leads_the_extubation(monkeypatch):
+    out, _ = _build_cases(monkeypatch, CASES)
     assert "feature_cutoff_dttm" not in out.columns
     for row in out.to_dicts():
         assert (row["extubation_dttm"] - row["prediction_dttm"]
                 == timedelta(minutes=t3.PREDICTION_LEAD_MINUTES))
-        assert row["prediction_dttm"] < row["extubation_dttm"]
+
+
+def test_t3_ventilated_count_ignores_tracheostomy_patients_never_ventilated(monkeypatch):
+    """detect_imv_episodes emits an episode_index 0 placeholder for a patient with
+    a tracheostomy and no ventilation episode; it must not be counted as
+    'received invasive mechanical ventilation'."""
+    _out, steps = _build_cases(monkeypatch, CASES, sentinel_only=("e_trach_only",))
+    ventilated = next(s for s in steps if s["step"].startswith("Received invasive"))
+    assert ventilated["n_encounters"] == len(CASES)
 
 
 def test_t3_label_window_is_anchored_at_the_extubation_not_the_prediction(monkeypatch):
@@ -384,3 +399,40 @@ def test_t3_drops_imv_episodes_shorter_than_min_imv_hours(monkeypatch):
         f"only the >= {t3.MIN_IMV_HOURS}h ventilation course belongs in the "
         f"cohort, got {kept}"
     )
+
+
+def test_t3_outcome_box_separates_reintubation_death_and_success(monkeypatch):
+    from flair_benchmark.cohort import strobe
+    _build_cases(monkeypatch, CASES, CODE_STATUS)
+    (box,) = strobe.outcomes(suppressed=False)
+    assert box["categories"] == [
+        {"label": "Reintubated", "n_encounters": 2},                # e_reint, e_both
+        {"label": "Died without reintubation", "n_encounters": 2},  # e_death, e_dni
+        {"label": "Extubation success", "n_encounters": 1},         # e_ok
+    ]
+
+
+def test_t3_comfort_care_ordered_after_the_prediction_time_does_not_exclude(monkeypatch):
+    """Eligibility may use only what is known at prediction_dttm (5 min before
+    the extubation). An AND order charted in those last 5 minutes is not known
+    yet, so it cannot remove the patient; the death counts as a failure."""
+    ext = _dt(1, 10)
+    cases = {
+        "e_and_before_pred": (_dt(1, 15), _dt(1, 16), None),
+        "e_and_after_pred": (_dt(1, 15), _dt(1, 16), None),
+    }
+    code_status = {
+        "e_and_before_pred": [(ext - timedelta(minutes=6), "AND")],
+        "e_and_after_pred": [(ext - timedelta(minutes=2), "AND")],
+    }
+    out, _ = _build_cases(monkeypatch, cases, code_status)
+    labels = dict(zip(out["hospitalization_join_id"].to_list(),
+                      out[t3.META["label_column"]].to_list()))
+    assert labels == {"e_and_after_pred": 1}
+
+
+def test_t3_death_charted_at_the_extubation_time_is_a_failure(monkeypatch):
+    """A death stamped exactly at extubation_dttm is inside the window: a
+    failure, not an 'outcome not observable' exclusion."""
+    out, _ = _build_cases(monkeypatch, {"e_same_minute": (_dt(1, 10), _dt(1, 10), None)})
+    assert out[t3.META["label_column"]].to_list() == [1]

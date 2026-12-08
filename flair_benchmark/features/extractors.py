@@ -20,8 +20,9 @@ THE LEAKAGE RULE, which differs between them and is the thing to get right:
 NEITHER OUTPUT IS SAFE TO FEED A MODEL AS-IS. Both are keyed on the encounter,
 not on a prediction row, so for a daily task an encounter's events run up to its
 LAST day's prediction time — a row predicting on day 2 can see day 5's events.
-The per-prediction cut is the downstream featurizer's job: join on
-hospitalization_join_id and keep `time <= prediction_dttm` for that row.
+The per-prediction cut is the downstream featurizer's job, and there is one
+function for it: `features.point_in_time.point_in_time(events, cohort)` (with
+`model_inputs(cohort)` for the cohort columns). Do not hand-write the join.
 Bounding here would mean re-extracting per prediction row instead of once per
 encounter, which is the whole reason the table is shaped this way.
 

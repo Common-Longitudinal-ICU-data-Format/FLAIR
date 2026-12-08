@@ -94,8 +94,14 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
     <dd>\(\text{prediction\_dttm}_i = t^{\text{ICU}_1,\text{end}}_i\) (decision made at first-ICU discharge).
       It is also the data boundary: all data at or before the first-ICU discharge may be used,
       nothing after it (no fixed lookback, no window columns).</dd>
-    <dt>Label (label_icu_readmission)</dt>
-    <dd>\[ y_i = \mathbb{1}\!\left[\texttt{second\_icu\_start\_time}_i \neq \varnothing\right]. \]</dd>
+    <dt>Label (label_icu_readmission_or_death; secondary label_icu_readmission)</dt>
+    <dd>\[ y_i = \mathbb{1}\!\left[\texttt{second\_icu\_start\_time}_i \neq \varnothing
+      \;\lor\; t^{\text{ICU}_1,\text{end}}_i < \texttt{death\_dttm}_i \le \texttt{discharge\_dttm}_i\right]. \]
+      Primary: ICU readmission <em>or</em> in-hospital death after ICU discharge, any time in
+      the same hospitalization (Rojas 2018 window). A ward death is the same clinical failure
+      (deterioration on the ward) seen in a patient not brought back, so it is an event, not an
+      exclusion. Secondary label <code>label_icu_readmission</code> counts readmission alone.
+      Any return to the ICU after reaching the ward counts, including via step-down or the ED.</dd>
   </dl>
 
   <h3>Cohort</h3>
@@ -103,19 +109,25 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
     <li>Age at admission \(\ge 18\) with valid <code>admission_dttm</code> and <code>discharge_dttm</code>.</li>
     <li>\(\ge 1\) ICU ADT record (first ICU stay defined).</li>
   </ul>
-  <p>STROBE steps, in order (each recorded in Table 1's <code>attrition</code>):</p>
+  <p>Exclusions, in order (each recorded in Table 1's <code>attrition</code> with the diagram
+    wording in <code>FLOW</code>, <code>flair_benchmark/tasks/icu_readmission.py</code>):</p>
   <ol>
-    <li><strong>First ICU stay (procedure/radiology/dialysis trips merged)</strong>: hospitalizations with no ICU data are dropped by the inner join with the timing table.</li>
-    <li><strong>Survived the first ICU stay</strong> (<code>death_dttm</code> ∈ \([t^{\text{ICU}_1,\text{start}}_i, t^{\text{ICU}_1,\text{end}}_i]\) is excluded): the readmission outcome is undefined.</li>
-    <li><strong>Moved to another unit after ICU (not discharged from ICU)</strong>: no ADT data after the index ICU discharge (discharged from the first ICU stay) is excluded, since there is no opportunity to readmit.</li>
-    <li><strong>First ICU stay ≥ 24 hours</strong> (<code>MIN_ICU_STAY_HOURS</code>): a shorter stay is too brief to have produced the ICU-discharge decision the prediction is anchored on.</li>
-    <li><strong>No planned ICU return (back to ICU with no ward stay)</strong>: the next ICU stay comes before any Ward (ICU&rarr;stepdown/ER/other non-Ward&rarr;ICU) is excluded.</li>
-    <li><strong>No in-hospital death after ICU before any readmission</strong>: a patient who dies in hospital after the index stay without having been readmitted is excluded; one who is readmitted and then dies is kept (label 1).</li>
-    <li><strong>Final cohort (75% train / 25% test).</strong></li>
+    <li><strong>No first ICU stay identified</strong> (procedure/radiology/dialysis trips merged into the stay).</li>
+    <li><strong>Died during the first ICU stay.</strong></li>
+    <li><strong>Discharged from the hospital directly from the ICU</strong>: no ward time, so no opportunity to be readmitted.</li>
+    <li><strong>First ICU stay &lt; 24 h</strong> (<code>MIN_ICU_STAY_HOURS</code>).</li>
+    <li><strong>Transferred to step-down or another non-ward unit</strong>: the first destination after the ICU
+      (<code>first_destination</code>, ignoring procedure trips) must be a regular Ward. The task models a
+      ward-to-ICU transfer, the decision at ICU discharge to a ward.</li>
+    <li><strong>Comfort care (allow natural death) at ICU discharge</strong>: the latest code status recorded in
+      this hospitalization at or before the ICU discharge (<code>cohort/code_status.py</code>). DNR/DNI patients
+      stay in; missing code status counts as full code. Known at the prediction time, so no leakage.</li>
   </ol>
+  <p>Outcome box: ICU readmission / died in hospital without readmission / discharged alive.
+    Split: temporal 75/25 at non-MIMIC sites; random by patient at MIMIC.</p>
 
   <h3>CLIF tables and categories used</h3>
-  <p>Task T5 reads three CLIF v2.1 tables. The entire readmission signal is the
+  <p>Task T5 reads four CLIF v2.1 tables (<code>code_status</code> only for the comfort-care exclusion). The entire readmission signal is the
     <code>adt.location_category</code> sequence; <code>hospitalization</code> and
     <code>patient</code> provide cohort filters, the death timestamp, and
     demographics.</p>
@@ -123,11 +135,12 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
     <thead><tr><th>CLIF table</th><th>Category column</th><th>Use</th></tr></thead>
     <tbody>
       <tr><td><code>hospitalization</code></td><td>—</td><td>cohort/demographics join; <code>age_at_admission</code>, valid dates</td></tr>
-      <tr><td><code>patient</code></td><td>—</td><td>demographics join; <code>death_dttm</code> for the death exclusion</td></tr>
+      <tr><td><code>patient</code></td><td>—</td><td>demographics join; <code>death_dttm</code> for the death exclusion and the death component of the label</td></tr>
+      <tr><td><code>code_status</code></td><td><code>code_status_category</code></td><td>comfort care (AND) at ICU discharge excludes</td></tr>
       <tr><td><code>adt</code></td><td><code>location_category</code></td><td>normalized into ICU / Ward / ER / Procedural / Radiology / Dialysis / Other; sole readmission signal</td></tr>
     </tbody>
   </table>
-  <p>No labs, vitals, or medication tables are read — the task is ADT-only.</p>
+  <p>No labs, vitals, or medication tables are read to build the cohort.</p>
   <p><strong>Columns selected:</strong></p>
   <ul>
     <li><code>hospitalization</code>: hospitalization_id, patient_id, admission_dttm, discharge_dttm, age_at_admission, discharge_category.</li>
@@ -151,7 +164,7 @@ flowchart TD
   label["label = 1 iff second_icu_start_time exists<br/>(Ward, then later ICU)"]
   window["prediction_dttm = ICU₁ end"]
   split["train/test split<br/>(temporal; random 75/25 for site=mimic)"]
-  out(["output parquet<br/>(label_icu_readmission, prediction_id,<br/>prediction_dttm, split)"])
+  out(["output parquet<br/>(label_icu_readmission_or_death, prediction_id,<br/>prediction_dttm, split)"])
   xicu["EXCLUDE: no ICU ADT"]
   xdeath["EXCLUDE: death during 1st ICU"]
   xpost["EXCLUDE: no ADT after 1st ICU"]

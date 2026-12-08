@@ -278,8 +278,10 @@ def members_of_joins(idx: pl.DataFrame, join_ids: list[str]) -> list[str]:
 # will fit a model, so the cohort and Table 1 schemas are identical across sites.
 #
 # One rule at every site: 75% of stitched encounters train, 25% test.
-#   site == 'mimic'  -> encounters ordered by sha256 of the join id (dates are
-#                       shifted); the same split wherever it runs.
+#   site == 'mimic'  -> PATIENTS ordered by sha256 of patient_id (dates are
+#                       shifted, so the split is random; it is dealt per patient
+#                       so no patient is in both arms); the same split wherever
+#                       it runs.
 #   other site       -> encounters ordered by earliest admission_col: oldest 75%
 #                       train, newest 25% test. The benchmark window has already
 #                       dropped whole encounters upstream (cohort/clif.py).
@@ -310,36 +312,60 @@ def _stable_digest(group_id: str) -> str:
     return hashlib.sha256(str(group_id).encode("utf-8")).hexdigest()
 
 
+def split_rule(site: str) -> str:
+    """How assign_split cuts this site: "patient" (MIMIC, random) or "date"."""
+    return "patient" if bool(site) and site.lower() == "mimic" else "date"
+
+
 def assign_split(cohort: pl.DataFrame, site: str, *,
                  admission_col: str = "admission_dttm",
                  train_ratio: float = 0.75) -> pl.DataFrame:
-    """Add a 'split' column: 75% of encounters 'train', 25% 'test', at every site.
+    """Add a 'split' column: 75% 'train', 25% 'test', at every site.
 
-    The unit is always the stitched encounter (`hospitalization_join_id`); every
-    row of an encounter lands in the same arm, and a cohort without the join id
-    raises. Only the order the encounters are cut in depends on the site:
+    Every row of a stitched encounter (`hospitalization_join_id`) lands in the
+    same arm, and a cohort without the join id raises. How the cut is made
+    depends on the site:
 
-      site == "mimic"  sha256 of the join id (dates are de-identified/shifted, so
-                       calendar order means nothing). Identical wherever it runs.
-      any other site   earliest `admission_col` per encounter: oldest 75% train,
-                       newest 25% test. No date filter here: base_icu_cohort
-                       already kept only encounters inside the benchmark window.
+      site == "mimic"  RANDOM, dealt per PATIENT: patients ordered by sha256 of
+                       patient_id, first 75% train. Dates are de-identified and
+                       shifted, so a random split is the only option — and in a
+                       random split a patient in both arms is leakage (a later
+                       admission in training, an earlier one in test). A cohort
+                       without patient_id, or with a blank one, raises.
+      any other site   TEMPORAL, dealt per encounter: earliest `admission_col`
+                       per encounter, oldest 75% train, newest 25% test.
 
-    An encounter spans days to weeks, so the temporal arms are separated in
-    calendar time with at most one stay open across the boundary. A patient with
-    several encounters can appear in both arms; that is the accepted cost of a
-    test set that is genuinely later than training.
+    In the temporal split a patient can appear in both arms. That is not
+    leakage: their training encounter is in the past, exactly as when the model
+    is deployed. The cohort flow reports how many test patients were seen in
+    training, and a sensitivity analysis drops them.
     """
     if JOIN_ID not in cohort.columns:
         raise ValueError("assign_split needs hospitalization_join_id: the split is always "
                          "dealt per stitched encounter (attach_join_id first).")
     if bool(site) and site.lower() == "mimic":
-        return _random_split_by_group(cohort, train_ratio)
-    return _ratio_split_by_group(cohort, admission_col, train_ratio)
+        # No fallback to the encounter: that would silently restore the leak.
+        if "patient_id" not in cohort.columns or cohort["patient_id"].null_count():
+            raise ValueError(
+                "assign_split(site='mimic') splits by patient and needs a non-null "
+                "patient_id on every row; this cohort has none or has blanks.")
+        return _every_row_split(
+            _random_split_by_group(cohort, train_ratio, group="patient_id"))
+    return _every_row_split(_ratio_split_by_group(cohort, admission_col, train_ratio))
 
 
-def _random_split_by_group(cohort: pl.DataFrame, train_ratio: float) -> pl.DataFrame:
-    """Assign 'train'/'test' once per encounter at RANDOM (block grain).
+def _every_row_split(out: pl.DataFrame) -> pl.DataFrame:
+    """A row with no arm would vanish from every count without an error."""
+    lost = out.filter(~pl.col("split").is_in(["train", "test"])).height
+    if lost:
+        raise ValueError(f"assign_split left {lost} rows without a train/test arm "
+                         "(blank key or blank date?)")
+    return out
+
+
+def _random_split_by_group(cohort: pl.DataFrame, train_ratio: float, *,
+                           group: str = JOIN_ID) -> pl.DataFrame:
+    """Assign 'train'/'test' once per `group` (patient, or encounter) at RANDOM.
 
     Used for MIMIC, whose admission dates are de-identified/shifted so temporal
     order carries no meaning. Order is the sha256 digest of the group id (see
@@ -349,11 +375,11 @@ def _random_split_by_group(cohort: pl.DataFrame, train_ratio: float) -> pl.DataF
     across polars versions.
     """
     groups = (
-        cohort.select(pl.col(JOIN_ID).unique())
+        cohort.select(pl.col(group).unique())
         .with_columns(
-            pl.col(JOIN_ID).cast(pl.Utf8)
+            pl.col(group).cast(pl.Utf8)
             .map_elements(_stable_digest, return_dtype=pl.Utf8).alias("_h"))
-        .sort(["_h", JOIN_ID])
+        .sort(["_h", group])
         .with_row_index("_gi")
     )
     boundary = _split_boundary(groups.height, train_ratio)
@@ -361,8 +387,8 @@ def _random_split_by_group(cohort: pl.DataFrame, train_ratio: float) -> pl.DataF
         pl.when(pl.col("_gi") < boundary).then(pl.lit("train"))
         .otherwise(pl.lit("test"))
         .alias("split")
-    ).select([JOIN_ID, "split"])
-    return cohort.join(groups, on=JOIN_ID, how="left")
+    ).select([group, "split"])
+    return cohort.join(groups, on=group, how="left")
 
 
 def _ratio_split_by_group(cohort: pl.DataFrame, order_col: str,

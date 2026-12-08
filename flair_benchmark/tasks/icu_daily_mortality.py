@@ -49,13 +49,15 @@ from __future__ import annotations
 import polars as pl
 
 from flair_benchmark.cohort.clif import read_flair_config
+from flair_benchmark.cohort.encounter import FLOW as ENCOUNTER_FLOW
 from flair_benchmark.cohort.encounter import build_icu_encounter_cohort
-from flair_benchmark.cohort.stitch import assign_split
-from flair_benchmark.cohort.strobe import record
+from flair_benchmark.cohort.stitch import assign_split, split_rule
+from flair_benchmark.cohort.strobe import outcome, split_summary
 from flair_benchmark.tasks._finalize import finalize_cohort
 
 META = {
     "name": "icu_daily_mortality",
+    "flow_title": "Daily prediction of in-hospital mortality",   # title of the cohort flow diagram
     "display_name": "ICU Daily In-Hospital Mortality (7AM, binary)",
     "task_class": "outcome",
     "temporal_pattern": "continuous",
@@ -100,6 +102,9 @@ META = {
     ],
 }
 
+# CLIF 2.1 mCIDE hospitalization.discharge_category values that are the outcome.
+DEATH_OR_HOSPICE = ("Expired", "Hospice")
+
 OUTPUT_COLS = [
     "hospitalization_id", "hospitalization_join_id", "prediction_dttm",
     # End of the stay's prediction window (first ICU stay end / discharge /
@@ -119,12 +124,18 @@ def build(flair_config: str) -> pl.DataFrame:
 
     disp = pl.col("discharge_category").str.to_lowercase().str.strip_chars()
     df = df.with_columns(
-        disp.is_in(["expired", "hospice"])
+        disp.is_in([v.lower() for v in DEATH_OR_HOSPICE])
             .fill_null(False)
             .cast(pl.Int32)
             .alias(META["label_column"])
     )
 
+    outcome(df, ENCOUNTER_FLOW["outcomes"], [
+        ("Died in hospital", disp == "expired"),      # CLIF "Expired"
+        ("Discharged to hospice", disp == "hospice"),  # CLIF "Hospice"
+        ("Discharged alive, other destination", pl.lit(True)),
+    ])
+
     df = assign_split(df, cfg["site"], admission_col="prediction_dttm").pipe(
-        record, "Final cohort (75% train / 25% test)")
+        split_summary, META["label_column"], rule=split_rule(cfg["site"]))
     return finalize_cohort(df, OUTPUT_COLS, META)

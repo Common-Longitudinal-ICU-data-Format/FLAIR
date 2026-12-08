@@ -28,15 +28,16 @@ import polars as pl
 # ===========================================================================
 # Part 1 — Unplanned ICU readmission timing (from the ADT table)
 #
-# Per hospitalization: the first ICU stay window, and whether the patient
-# returns to the ICU during the SAME hospitalization after an intervening
-# location that is not an allowed ICU gap.
+# Per hospitalization: the first ICU stay window, WHERE the patient went when
+# they left it (first_destination), and whether they return to the ICU during
+# the SAME hospitalization.
 #
-# A planned return through procedural, radiology, or dialysis locations is NOT a
-# readmission: the allowed gap is dropped and the two ICU stays merge into one.
-# Task 5 additionally requires a Ward segment between the first ICU and a later
-# ICU. That changes only which return supplies second_icu_start_time; it does not
-# change the first ICU stay or the cohort exclusions derived from it.
+# A trip through procedural, radiology, or dialysis locations is not a move out
+# of the ICU: when it sits between two ICU groups it is dropped and the two ICU
+# stays merge into one, and when it sits right after the ICU it is skipped when
+# reading first_destination (ICU -> CT -> ward has destination "Ward").
+# icu_readmission requires a Ward segment between the first ICU and a later
+# ICU; that changes only which return supplies second_icu_start_time.
 #
 # Steps:
 #   1. Map raw location_category to a coarse std_location via LOCATION_MAPPING.
@@ -47,12 +48,14 @@ import polars as pl
 #   4. The 1st merged ICU group gives first_icu_start/end_time. By default the 2nd
 #      ICU group is the readmission; Task 5 selects the first later ICU with a Ward
 #      group between it and the first ICU.
-#   5. Flag, relative to the FIRST (index) ICU stay only:
+#   5. Relative to the FIRST (index) ICU stay only:
 #        has_post_index_adt  any location group after the index ICU stay (False
 #                            = discharged / no data after the index ICU stay)
-#        has_planned_return  the next ICU group after the index stay starts
-#                            before any Ward (ICU -> non-Ward -> ICU): a planned
-#                            return, not an unplanned readmission.
+#        first_destination   std_location of the first group after the index ICU
+#                            stay that is not a procedural/radiology/dialysis
+#                            trip ("Ward", "Stepdown", "ER", "Other"; null when
+#                            nothing follows). Known at the moment of transfer,
+#                            so it is a legitimate eligibility criterion.
 #
 # Step order matters: merging BEFORE the allowed-gap drop is what lets a trip
 # charted as several allowed categories be recognised as one interval. Dropping
@@ -65,14 +68,15 @@ import polars as pl
 ALLOWED_ICU_GAP_LOCATIONS = frozenset({"Procedural", "Radiology", "Dialysis"})
 
 # Coarse location buckets. Anything not explicitly relevant becomes "Other".
-# ICU -> Other/ER -> ICU with no Ward in between is never an unplanned
-# readmission: it sets has_planned_return, and icu_readmission excludes the stay.
+# Step-down keeps its own bucket so the cohort flow can count it: a patient
+# whose first stop after the ICU is step-down is not eligible for the
+# readmission task (readmission is defined as a ward -> ICU transfer).
 LOCATION_MAPPING = {
     "icu": "ICU",
     "ward": "Ward",
     "ed": "ER",
     "procedural": "Procedural",
-    "stepdown": "Other",
+    "stepdown": "Stepdown",
     "l&d": "Other",
     "hospice": "Other",
     "psych": "Other",
@@ -88,7 +92,7 @@ _READMISSION_SCHEMA = {
     "first_icu_end_time": pl.Datetime,
     "second_icu_start_time": pl.Datetime,
     "has_post_index_adt": pl.Boolean,
-    "has_planned_return": pl.Boolean,
+    "first_destination": pl.Utf8,
 }
 
 
@@ -140,8 +144,8 @@ def compute_readmission_timing(
 
     Columns returned:
       hospitalization_id, first_icu_start_time, first_icu_end_time,
-      second_icu_start_time (null if no unplanned readmission),
-      has_post_index_adt (bool), has_planned_return (bool)
+      second_icu_start_time (null if no readmission),
+      has_post_index_adt (bool), first_destination (str | null)
 
     When require_ward_return is true, second_icu_start_time is the first later ICU
     with an intervening Ward (an unplanned ICU readmission). The first ICU timing
@@ -210,10 +214,19 @@ def compute_readmission_timing(
         .group_by("hospitalization_id")
         .agg(pl.col("_loc_rank").min().alias("_first_ward_loc_rank"))
     )
+    # Where the patient went when they left the index ICU stay: the first later
+    # group that is not a procedural/radiology/dialysis trip.
+    first_destination = (
+        merged.join(ranks, on="hospitalization_id", how="inner")
+        .filter(pl.col("_loc_rank") > pl.col("_first_icu_loc_rank"))
+        .filter(~pl.col("std_location").is_in(ALLOWED_ICU_GAP_LOCATIONS))
+        .group_by("hospitalization_id")
+        .agg(pl.col("std_location").sort_by("_loc_rank").first()
+             .alias("first_destination"))
+    )
     # Next ICU group after the index stay (whatever lies between).
     next_icu = icu.filter(pl.col("_icu_rank") == 2).select([
         "hospitalization_id",
-        pl.col("_loc_rank").alias("_next_icu_loc_rank"),
         pl.col("in_dttm").alias("_next_icu_start"),
     ])
     if require_ward_return:
@@ -238,17 +251,11 @@ def compute_readmission_timing(
         first_icu
         .join(second_icu, on="hospitalization_id", how="left")
         .join(last_rank, on="hospitalization_id", how="left")
-        .join(first_ward, on="hospitalization_id", how="left")
-        .join(next_icu.drop("_next_icu_start"), on="hospitalization_id", how="left")
-        .with_columns([
+        .join(first_destination, on="hospitalization_id", how="left")
+        .with_columns(
             (pl.col("_last_loc_rank") > pl.col("_first_icu_loc_rank"))
                 .fill_null(False).alias("has_post_index_adt"),
-            (
-                pl.col("_next_icu_loc_rank").is_not_null()
-                & (pl.col("_first_ward_loc_rank").is_null()
-                   | (pl.col("_next_icu_loc_rank") < pl.col("_first_ward_loc_rank")))
-            ).alias("has_planned_return"),
-        ])
+        )
         .select(list(_READMISSION_SCHEMA))
     )
     return result

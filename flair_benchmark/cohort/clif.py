@@ -28,6 +28,7 @@ Used by: cohort/stitch.py, cohort/encounter.py, cohort/table1.py, every task,
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Optional
 
 import polars as pl
@@ -169,6 +170,33 @@ def _id_filter(column: str, ids: Optional[list[str]]) -> Optional[dict]:
     if ids is None:
         return None
     return {column: list(ids) if ids else [_NO_MATCH_ID]}
+
+
+def mcide_values(table: str, column: str) -> frozenset[str]:
+    """Permissible values of a CLIF 2.1 category column, from clifpy's schema."""
+    import clifpy
+    import yaml
+
+    path = Path(clifpy.__file__).parent / "schemas" / "2.1" / f"{table}_schema.yaml"
+    col = next(c for c in yaml.safe_load(path.read_text())["columns"] if c["name"] == column)
+    return frozenset(col["permissible_values"])
+
+
+def warn_non_mcide(df: pl.DataFrame, table: str, column: str) -> pl.DataFrame:
+    """Warn when `column` holds values CLIF 2.1 does not define; return df.
+
+    Labels and eligibility match exact CLIF values, so a non-conforming value
+    (say "LTACH" for "Long Term Care Hospital (LTACH)") would silently count as
+    "other". Category names are not PHI, so they are named in the warning.
+    """
+    import warnings
+
+    found = set(df[column].drop_nulls().unique().to_list())
+    unknown = sorted(found - mcide_values(table, column))
+    if unknown:
+        warnings.warn(f"{table}.{column} has values that are not CLIF 2.1 mCIDE and "
+                      f"will not match any label or rule: {unknown}", stacklevel=2)
+    return df
 
 
 def _load(table_cls, cfg: dict, filters: Optional[dict] = None,
@@ -318,7 +346,7 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
     from flair_benchmark.cohort.strobe import record
 
     adt = load_adt(cfg)
-    record(adt, "All hospital admissions")
+    record(adt, "All hospital admissions", box="All hospitalizations")
     icu_hosp_ids = (
         adt.filter(pl.col("location_category").str.to_lowercase() == "icu")
         .select("hospitalization_id")
@@ -331,7 +359,8 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
         hospitalization_ids=icu_hosp_ids,
         columns=["hospitalization_id", "patient_id", "admission_dttm",
                  "discharge_dttm", "age_at_admission", "discharge_category"],
-    ).pipe(record, "Admitted to an ICU")
+    ).pipe(record, "Admitted to an ICU", reason="No ICU stay",
+           box="Hospitalizations with an ICU stay")
 
     patient_ids = hosp.select("patient_id").unique()["patient_id"].to_list()
     patient = load_patient(
@@ -343,17 +372,19 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
 
     cohort = (
         hosp.join(patient, on="patient_id", how="inner")
-        .pipe(record, "Linked to a patient")
+        .pipe(record, "Linked to a patient", reason="No linked patient record")
         .filter(pl.col("admission_dttm").is_not_null()
                 & pl.col("discharge_dttm").is_not_null())
-        .pipe(record, "Admission and discharge times recorded")
+        .pipe(record, "Admission and discharge times recorded",
+              reason="Missing admission or discharge time")
         .filter(pl.col("age_at_admission") >= min_age)
-        .pipe(record, f"Adults (age ≥ {min_age})")
+        .pipe(record, f"Adults (age ≥ {min_age})", reason=f"Age < {min_age}")
         .filter(
             ((pl.col("discharge_dttm") - pl.col("admission_dttm")).dt.total_seconds() / 86400.0)
             > min_los_days
         )
-        .pipe(record, f"Length of stay over {min_los_days:g} days")
+        .pipe(record, f"Length of stay over {min_los_days:g} days",
+              reason=f"Length of stay ≤ {min_los_days:g} days")
         .select([
             "hospitalization_id", "patient_id", "admission_dttm", "discharge_dttm",
             "age_at_admission", "sex_category", "race_category", "ethnicity_category",
@@ -369,7 +400,8 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
         members_of_joins,
     )
     idx = load_or_build_encounter_index(cfg)
-    cohort = attach_join_id(cohort, idx).pipe(record, "Admissions < 6 h apart combined into one stay")
+    cohort = attach_join_id(cohort, idx).pipe(
+        record, "Admissions < 6 h apart combined into one stay", box="ICU encounters")
 
     # Benchmark window, before any task logic or the split: drop the WHOLE encounter
     # if any member hospitalization (ICU or not) has a leg outside it.
@@ -383,7 +415,10 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
         kept = in_benchmark_window(attach_join_id(members, idx))
         cohort = cohort.filter(pl.col(JOIN_ID).is_in(kept)).pipe(
             record, f"Admitted and discharged {BENCHMARK_WINDOW_START} "
-                    f"to {BENCHMARK_WINDOW_END}")
+                    f"to {BENCHMARK_WINDOW_END}",
+            reason=f"Outside the benchmark window ({BENCHMARK_WINDOW_START} "
+                   f"to {BENCHMARK_WINDOW_END})",
+            box="ICU encounters in the benchmark window")
 
     # Keep ADT at ENCOUNTER grain, not cohort grain. Trimming it to the cohort's
     # own hospitalization_ids would drop sibling admissions that belong to the

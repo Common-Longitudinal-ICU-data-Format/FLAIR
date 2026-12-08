@@ -1,9 +1,24 @@
 """
-Extubation failure within 24h of first extubation (binary, one-per-stay).
+Early extubation failure: reintubation or death within 24 h of the first
+planned extubation (binary, one-per-stay).
 
 Clinical question:
-  After the first confirmed extubation, will the patient be reintubated
-  in the next 24h?
+  At the first planned extubation, will this patient be reintubated or die
+  within the next 24 h?
+
+Why 24 h (primary) — agreed for the paper, see docs/adr/0001-cohort-definitions.md:
+  Failures in the first day are mostly airway and readiness failures (stridor,
+  secretions, inability to protect the airway), the ones the extubation
+  decision itself can prevent; later failures increasingly reflect new events.
+  In Tanaka 2023 (Crit Care), 56% of reintubations happened in the first 24 h
+  and 23% at 24-48 h. The 24 h window misses later failures and is shortened by rescue
+  NIV/high-flow use, which varies by site; the paper reports both limitations.
+
+Why death counts as failure: a death within 24 h that is not a comfort-care
+  extubation is a failed extubation (often in a DNI patient who is not
+  reintubated). Excluding it would need information from after the prediction.
+  Comfort-care extubations are excluded by the code status in effect at the
+  prediction time (cohort/code_status.py).
 
 The decision this supports:
   Two-sided — EXTUBATE, or KEEP THE PATIENT INTUBATED. It is anchored at the
@@ -29,7 +44,8 @@ Threshold — why 0.10:
   Note the horizon. The familiar "acceptable reintubation rate is 10-15%" figure
   is a 48-72h number (Thille HIGH-WEAN, Frutos-Vivar, Epstein); this label is 24h
   and roughly half of reintubations fall outside it, which is why the observed
-  rate here is ~5.4%, not ~12%. A threshold anchored to 72h intuition is
+  reintubation rate was ~5.4%, not ~12% (before deaths counted as failures;
+  re-run for the current rate). A threshold anchored to 72h intuition is
   inflated. 0.10 is ~1.85x this cohort's base rate: discriminating, but reaching
   a real fraction of patients.
 
@@ -77,17 +93,17 @@ Pipeline:
   1. base_icu_cohort()        — adult ICU cohort
   2. load_respiratory_support() — all device_categories
   3. detect_imv_episodes()    — confirmed (start, end) intervals
-  4. restrict to episode_index == 1 with non-null episode_end_dttm,
-     drop pre-existing trach
-  4b. drop episodes shorter than MIN_IMV_HOURS (episode_end - episode_start);
+  4. restrict to episode_index == 1, drop pre-existing trach, drop episodes
+     that did not end in an extubation (null end = death or discharge on the
+     ventilator; trach-closed = trach row within +/-1min of episode_end)
+  5. drop episodes shorter than MIN_IMV_HOURS (episode_end - episode_start);
      a brief peri-procedural intubation is not the weaning decision modelled
-  5. drop trach-closed episodes (trach row within +/-1min of episode_end)
   6. prediction_dttm = extubation_dttm - PREDICTION_LEAD_MINUTES
   7. reintubation_dttm = episode 2's episode_start_dttm (if any)
-  8. label = reintubated_in_24h (window measured from extubation_dttm)
-  9. drop death in 24h without reintubation (palliative extubation)
- 10. drop ambiguous censoring (discharged alive < 24h post-extubation,
-     no death, no reintubation)
+  8. drop comfort-care extubations (code status AND at prediction_dttm)
+  9. label = reintubated OR died within 24h (window measured from extubation_dttm)
+ 10. drop unobservable outcomes (discharged alive < 24h post-extubation,
+     not reintubated)
  11. assign_split()
      prediction_dttm is the inclusive data boundary; the 5-min lead is what keeps
      the extubation row itself out, so no extra strictness is needed.
@@ -98,6 +114,11 @@ from __future__ import annotations
 import polars as pl
 
 from flair_benchmark.cohort.clif import base_icu_cohort, load_respiratory_support, read_flair_config
+from flair_benchmark.cohort.code_status import (
+    flag_comfort_care,
+    load_code_status,
+    note_code_status_coverage,
+)
 from flair_benchmark.cohort.encounter import as_encounter_keyed, encounter_attributes
 from flair_benchmark.cohort.events import detect_imv_episodes
 from flair_benchmark.cohort.stitch import (
@@ -105,8 +126,9 @@ from flair_benchmark.cohort.stitch import (
     assign_split,
     load_or_build_encounter_index,
     members_of_joins,
+    split_rule,
 )
-from flair_benchmark.cohort.strobe import record
+from flair_benchmark.cohort.strobe import outcome, record, split_summary
 from flair_benchmark.tasks._finalize import finalize_cohort
 
 HORIZON_HOURS = 24
@@ -125,9 +147,26 @@ MIN_IMV_HOURS = 6
 # also lets peri-extubation charting within that 5 min through.
 PREDICTION_LEAD_MINUTES = 5
 
+# Plain-language wording for the cohort flow diagram. One place, used by build().
+FLOW = {
+    "ventilated": "Received invasive mechanical ventilation",
+    "x_not_ventilated": "No invasive mechanical ventilation",
+    "x_prior_trach": "Tracheostomy before the first ventilation",
+    "x_still_ventilated": "First ventilation ended in death or discharge on the ventilator",
+    "x_trach_closed": "First ventilation ended by tracheostomy",
+    "x_short": f"First ventilation < {MIN_IMV_HOURS} h",
+    "x_comfort": "Comfort-care extubation (allow natural death)",
+    "extubated": "First planned extubation",
+    "x_unobservable": (f"Discharged alive < {HORIZON_HOURS} h after extubation, "
+                       "not reintubated (outcome not observable)"),
+    "cohort": f"Extubations with an observable {HORIZON_HOURS} h outcome",
+    "outcomes": f"Outcome within {HORIZON_HOURS} h of extubation",
+}
+
 META = {
     "name": "extubation_failure_24h",
-    "display_name": "Extubation failure within 24h (one-per-stay)",
+    "flow_title": "Extubation failure (reintubation or death) within 24 h",   # title of the cohort flow diagram
+    "display_name": "Reintubation or death within 24h of extubation (one-per-stay)",
     "task_class": "intervention",
     "temporal_pattern": "episode",
     "prediction_unit": "one-per-stay",
@@ -143,16 +182,18 @@ META = {
                  "action": "extubate",
                  "inaction": "keep the patient intubated"},
     "label_column": "label_extubation_failure_24h",
-    "positive_class": "reintubation_within_24h_post_extubation",
+    "positive_class": "reintubation_or_death_within_24h_post_extubation",
     "input_window_hours": None,
     # Relative to prediction_dttm, which sits 5 min (1/12h) before the
     # extubation: the label window still runs 0-24h from the extubation itself.
     "prediction_window": [PREDICTION_LEAD_MINUTES / 60,
                           HORIZON_HOURS + PREDICTION_LEAD_MINUTES / 60],
     "cohort_description": "Adults with a first confirmed IMV episode lasting "
-                          ">= 6h and closed by extubation (not trach, not "
-                          "end-of-record); one row per hospitalization anchored "
-                          "5 min before the first extubation_dttm",
+                          ">= 6h and closed by a planned extubation (not trach, "
+                          "not death or discharge on the ventilator, not a "
+                          "comfort-care extubation); one row per encounter "
+                          "anchored 5 min before the first extubation_dttm. "
+                          "Failure = reintubation or death within 24h.",
     "inclusion_criteria": [
         "age_at_admission >= 18",
         "at least one ICU ADT record",
@@ -163,10 +204,9 @@ META = {
         "pre-existing tracheostomy",
         "first episode closed by trach sentinel "
         "(trach row within +/-1min of episode_end_dttm)",
-        "death within 24h of extubation without reintubation "
-        "(palliative extubation)",
-        "discharged alive within 24h of extubation with no reintubation and "
-        "no death (ambiguous — observability ends before window closes)",
+        "comfort-care extubation (code status AND at the prediction time)",
+        "discharged alive within 24h of extubation with no reintubation "
+        "(outcome not observable)",
     ],
     "evaluation_metrics": ["auroc", "auprc", "accuracy", "precision", "recall",
                            "f1", "specificity", "npv"],
@@ -201,32 +241,44 @@ def build(flair_config: str) -> pl.DataFrame:
     # "hospitalization_id" slot until the final join to encounter_attributes.
     resp = as_encounter_keyed(resp, idx)
     episodes = detect_imv_episodes(resp)
-    record(episodes, "Received invasive mechanical ventilation", encounter_keyed=True)
+    # episode_index 0 is a placeholder for a tracheostomy patient who was never
+    # ventilated; only real episodes count as "received ventilation".
+    # The cohort's patient_id is joined only for the count, so this box reports
+    # patients like every other box.
+    ventilated = (episodes.filter(pl.col("episode_index") >= 1)
+                  .select(pl.col("hospitalization_id").alias(JOIN_ID)).unique()
+                  .join(cohort.select(JOIN_ID, *(["patient_id"] if "patient_id" in
+                                                  cohort.columns else []))
+                        .unique(JOIN_ID), on=JOIN_ID, how="left"))
+    record(ventilated, FLOW["ventilated"], reason=FLOW["x_not_ventilated"],
+           box=FLOW["ventilated"])
 
+    # Every reason the first ventilation did not end in a planned extubation sits
+    # together, so the diagram shows them as one exclusion box.
     first_ext = (
         episodes
         .filter(~pl.col("is_pre_existing_trach"))
         .filter(pl.col("episode_index") == 1)
-        .pipe(record, "No tracheostomy before first ventilation",
-              encounter_keyed=True)
+        .pipe(record, "No tracheostomy before the first ventilation",
+              encounter_keyed=True, reason=FLOW["x_prior_trach"])
         .filter(pl.col("episode_end_dttm").is_not_null())
-        .pipe(record, "Extubated (did not die or leave on the ventilator)",
-              encounter_keyed=True)
-        .filter(
-            (pl.col("episode_end_dttm") - pl.col("episode_start_dttm"))
-            >= pl.duration(hours=MIN_IMV_HOURS)
-        )
-        .pipe(record, f"Ventilated ≥ {MIN_IMV_HOURS} hours", encounter_keyed=True)
+        .pipe(record, "First ventilation ended (not death or discharge on the ventilator)",
+              encounter_keyed=True, reason=FLOW["x_still_ventilated"])
         .select([
             "hospitalization_id",
             pl.col("episode_start_dttm").alias("first_intubation_dttm"),
             pl.col("episode_end_dttm").alias("extubation_dttm"),
         ])
     )
-
-    first_ext = _drop_trach_closed(first_ext, resp).pipe(
-        record, "First ventilation ended in extubation (not a tracheostomy)",
-        encounter_keyed=True)
+    first_ext = (
+        _drop_trach_closed(first_ext, resp)
+        .pipe(record, "First ventilation ended in extubation (not a tracheostomy)",
+              encounter_keyed=True, reason=FLOW["x_trach_closed"])
+        .filter((pl.col("extubation_dttm") - pl.col("first_intubation_dttm"))
+                >= pl.duration(hours=MIN_IMV_HOURS))
+        .pipe(record, f"Ventilated ≥ {MIN_IMV_HOURS} h", encounter_keyed=True,
+              reason=FLOW["x_short"])
+    )
 
     # The decision timestamp, PREDICTION_LEAD_MINUTES before the tube comes out.
     # MIN_IMV_HOURS (6h) guarantees it still falls inside the ventilation episode.
@@ -258,13 +310,28 @@ def build(flair_config: str) -> pl.DataFrame:
     horizon = pl.col("extubation_dttm") + pl.duration(hours=HORIZON_HOURS)
     died_in_window = (
         pl.col("death_dttm").is_not_null()
-        & (pl.col("death_dttm") > pl.col("extubation_dttm"))
+        # >=: a death stamped at the extubation minute is inside the window
+        & (pl.col("death_dttm") >= pl.col("extubation_dttm"))
         & (pl.col("death_dttm") <= horizon)
     )
     reintubated_in_window = (
         pl.col("reintubation_dttm").is_not_null()
         & (pl.col("reintubation_dttm") > pl.col("extubation_dttm"))
         & (pl.col("reintubation_dttm") <= horizon)
+    )
+
+    # Comfort care in effect at the PREDICTION time: a palliative extubation,
+    # not the weaning decision this task models. Only comfort care (AND)
+    # excludes; a DNI patient who fails extubation and dies is a failure, not
+    # an exclusion. The cut is prediction_dttm, not extubation_dttm: an order
+    # charted in the last 5 minutes is not known when the model is asked.
+    status = load_code_status(cfg, df["patient_id"].cast(pl.Utf8).unique().to_list())
+    df = (
+        flag_comfort_care(df, status, at="prediction_dttm", since="admission_dttm")
+        .pipe(note_code_status_coverage, table_present=status.height > 0)
+        .filter(~pl.col("comfort_care"))
+        .pipe(record, "Not a comfort-care extubation", reason=FLOW["x_comfort"],
+              box=FLOW["extubated"])
     )
 
     df = df.with_columns([
@@ -277,23 +344,27 @@ def build(flair_config: str) -> pl.DataFrame:
         # ambiguous-censoring exclusion.
         pl.min_horizontal("death_dttm", "discharge_dttm").alias("_obs_end"),
     ]).with_columns(
-        pl.col("_reintub")
-        .cast(pl.Int32)
-        .alias(META["label_column"])
+        (pl.col("_reintub") | pl.col("_died")).cast(pl.Int32).alias(META["label_column"])
     )
 
-    # Palliative extubation: died within 24h without reintubation.
-    df = df.filter(pl.col("_reintub") | ~pl.col("_died")).pipe(
-        record, "Not a comfort-care extubation (no death within 24 h)")
-    # Ambiguous censoring: left the hospital alive < 24h after extubation.
+    # Outcome not observable: left the hospital alive < 24 h after extubation
+    # without being reintubated. A death inside the window is observed, so it
+    # is never censored.
     df = df.filter(
-        pl.col("_reintub")
+        pl.col("_reintub") | pl.col("_died")
         | (pl.col("_obs_end") >= pl.col("extubation_dttm")
            + pl.duration(hours=HORIZON_HOURS))
-    ).pipe(record, "In hospital ≥ 24 h after extubation (outcome observable)")
+    ).pipe(record, f"In hospital ≥ {HORIZON_HOURS} h after extubation (outcome observable)",
+           reason=FLOW["x_unobservable"], box=FLOW["cohort"])
+
+    outcome(df, FLOW["outcomes"], [
+        ("Reintubated", pl.col("_reintub")),
+        ("Died without reintubation", pl.col("_died")),
+        ("Extubation success", pl.lit(True)),
+    ])
 
     df = assign_split(df, cfg["site"], admission_col="prediction_dttm").pipe(
-        record, "Final cohort (75% train / 25% test)")
+        split_summary, META["label_column"], rule=split_rule(cfg["site"]))
 
     # prediction_dttm sits PREDICTION_LEAD_MINUTES before the extubation and is
     # the data boundary. The lead IS the leakage guard: episode_end_dttm is the

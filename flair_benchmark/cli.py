@@ -162,6 +162,12 @@ def _load_one_task(task: str, task_module, flair_config: str, cfg: dict,
     table1 = generate_table1(cfg, df, task_module)
     # STROBE attrition: counts after every inclusion/exclusion step build() recorded.
     table1["attrition"] = strobe.steps()
+    # Outcome and training/test boxes for the cohort flow diagram.
+    table1["flow"] = {
+        "title": task_module.META.get("flow_title", task_module.META["display_name"]),
+        "site": cfg["site"],
+        **strobe.flow(),
+    }
 
     # Snapshot audit: the first build on a snapshot becomes its reference; every
     # later build is compared to it. Reported, never blocking — the leaderboard flags.

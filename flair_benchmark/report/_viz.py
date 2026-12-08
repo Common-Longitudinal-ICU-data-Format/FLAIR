@@ -337,16 +337,40 @@ _INK, _INK_2, _SURFACE = "#0b0b0b", "#52514e", "#fcfcfb"
 
 
 def render_strobe_pngs(table1: dict, out_dir: Path) -> list[Path]:
-    """Write out_dir/strobe.png (flow diagram) + out_dir/strobe_attrition.png."""
+    """Write the cohort flow diagram (strobe.png / .svg / .pdf) and the
+    per-step attrition chart (strobe_attrition.png) into out_dir.
+
+    The SVG keeps real text (not outlines), so it can be edited for a journal
+    and served on the website; the PDF is vector for the supplement.
+    """
     plt = _import_plt()
     written = []
-    for name, fig in (("strobe.png", _strobe_flow_fig(table1, plt)),
-                      ("strobe_attrition.png", _strobe_attrition_fig(table1, plt))):
+    flow = _flow_fig(table1, plt)
+    for name in ("strobe.png", "strobe.svg", "strobe.pdf"):
         path = Path(out_dir) / name
-        fig.savefig(path, dpi=150, bbox_inches="tight", facecolor=_SURFACE)
-        plt.close(fig)
+        with plt.rc_context({"svg.fonttype": "none", "pdf.fonttype": 42}):
+            flow.savefig(path, dpi=200, bbox_inches="tight", facecolor="white")
         written.append(path)
+    plt.close(flow)
+    attrition = _strobe_attrition_fig(table1, plt)
+    path = Path(out_dir) / "strobe_attrition.png"
+    attrition.savefig(path, dpi=150, bbox_inches="tight", facecolor=_SURFACE)
+    plt.close(attrition)
+    written.append(path)
     return written
+
+
+def flow_svg(table1: dict) -> str:
+    """The cohort flow diagram as an SVG string (text kept as text)."""
+    import io
+
+    plt = _import_plt()
+    fig = _flow_fig(table1, plt)
+    buf = io.StringIO()
+    with plt.rc_context({"svg.fonttype": "none"}):
+        fig.savefig(buf, format="svg", bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    return buf.getvalue()
 
 
 def _fmt(v) -> str:
@@ -361,105 +385,236 @@ def _unit(step: dict) -> str:
     return "encounters" if "n_encounters" in step else "hospitalizations"
 
 
-# Plot wording only: the attrition keys stay n_encounters / n_hospitalizations,
-# but the figure uses clinical words: a hospitalization is an "admission" and a
-# stitched encounter (hospitalization_join_id) is a "stay".
-JOIN_LABEL = "stays"
-_UNIT_LABEL = {"encounters": JOIN_LABEL, "hospitalizations": "admissions"}
+# --------------------------------------------------------------------------- #
+# Cohort flow diagram (CONSORT/STROBE style), drawn only from table1:
+#   table1["attrition"]  steps recorded by build(); a step with `reason` adds a
+#                        line to the exclusion box, a step with `box` starts a
+#                        new main box (cohort/strobe.py).
+#   table1["flow"]       the outcome box(es) and the training / test boxes.
+# Rules, so every site's diagram reads the same:
+#   * main boxes: n in the step's unit, plus unique patients, plus prediction
+#     rows when there is more than one row per encounter;
+#   * exclusion lines: encounters (or hospitalizations before stitching) —
+#     patient counts are not additive across boxes, so they are not shown;
+#   * a criterion that excluded nobody goes to a footnote under its box;
+#   * joining admissions < 6 h apart is drawn as a merge, never an exclusion.
+# --------------------------------------------------------------------------- #
+_FLOW_RED = "#c8001f"
+_LINE = 0.19            # inches per text line at 8.5 pt
+_W = 8.6                # figure width, inches
 
 
-def _strobe_box(ax, x, y, w, h, text, edge, *, muted=False, bold_first=False):
-    from matplotlib.patches import FancyBboxPatch
-    ax.add_patch(FancyBboxPatch(
-        (x - w / 2, y - h / 2), w, h, boxstyle="round,pad=0,rounding_size=0.08",
-        fc=edge + "14", ec=edge, lw=1.2 if not muted else 0.8))
-    lines = text.split("\n")
-    color = _INK_2 if muted else _INK
-    if bold_first:
-        rest = [ln for ln in lines[1:] if ln]
-        line_h = 0.17                            # inches at 8pt, linespacing 1.4
-        top = y - line_h * len(rest) / 2         # centre title + details as a block
-        ax.text(x, top, lines[0], ha="center", va="center", fontsize=8.5,
-                fontweight="bold", color=color)
-        ax.text(x, top + line_h * (len(rest) + 1) / 2, "\n".join(rest),
-                ha="center", va="center", fontsize=8, color=color,
-                linespacing=1.4)
-    else:
-        ax.text(x, y, text, ha="center", va="center", fontsize=8, color=color,
-                linespacing=1.4)
+def _flow_blocks(table1: dict) -> list[dict]:
+    """Turn the recorded steps into the boxes to draw, in order."""
+    blocks, pending, prev_step, prev_unit = [], [], None, None
+    for i, s in enumerate(table1.get("attrition", [])):
+        unit = _unit(s)
+        if "reason" in s:
+            pending.append((s["reason"], s.get(f"n_excluded_{unit}")))
+        if i == 0 or "box" in s:
+            note = None
+            if pending and all(n == 0 for _r, n in pending) and blocks \
+                    and blocks[-1]["kind"] == "main" and len(blocks) > 1:
+                # Nothing excluded between the two boxes: one box, not two
+                # identical ones. The criteria stay listed as a footnote of the
+                # exclusion box ABOVE the merged box (they were checked before
+                # it); with no box above, they carry to the next one below.
+                note = blocks.pop()["note"]
+                if blocks[-1]["kind"] == "exclude":
+                    blocks[-1]["items"].extend(pending)
+                    pending = []
+            elif pending:
+                blocks.append({"kind": "exclude", "items": pending})
+                pending = []
+            if note is None and prev_unit == "hospitalizations" and unit == "encounters" \
+                    and prev_step:
+                n_h, n_e = prev_step.get("n_hospitalizations"), s.get("n_encounters")
+                joined = (n_h - n_e) if isinstance(n_h, int) and isinstance(n_e, int) else "<10"
+                note = f"{_fmt(n_h)} hospitalizations; {_fmt(joined)} joined (< 6 h apart)"
+            count = f"n = {_fmt(s.get(f'n_{unit}'))} {unit}"
+            if "n_patients" in s:
+                count += f" · {_fmt(s['n_patients'])} patients"
+            rows = (f"{_fmt(s['n_rows'])} prediction rows (ICU-days)"
+                    if unit == "encounters" and s.get("n_rows") != s.get("n_encounters")
+                    else None)
+            blocks.append({"kind": "main", "title": s.get("box", s["step"]),
+                           "note": note, "count": count, "rows": rows})
+            prev_unit = unit
+        prev_step = s
+    if pending:
+        blocks.append({"kind": "exclude", "items": pending})
+    # Prediction rows are a property of the analytic cohort only; earlier boxes
+    # count hospitalizations, so their row counts would mislead.
+    mains = [b for b in blocks if b["kind"] == "main"]
+    for b in mains[:-1]:
+        b["rows"] = None
+    flow = table1.get("flow") or {}
+    for o in flow.get("outcomes", []):
+        blocks.append({"kind": "outcome", **o})
+    if flow.get("split"):
+        blocks.append({"kind": "split", **flow["split"]})
+    return blocks
 
 
-def _arrow(ax, xy_from, xy_to, color=_INK_2):
-    ax.annotate("", xy=xy_to, xytext=xy_from,
-                arrowprops=dict(arrowstyle="-|>", color=color, lw=1.0,
-                                shrinkA=0, shrinkB=0, mutation_scale=10))
+def _pct(part, whole) -> str:
+    if isinstance(part, int) and isinstance(whole, int) and whole:
+        return f" ({100 * part / whole:.1f}%)"
+    return ""
 
 
-def _strobe_flow_fig(table1: dict, plt):
-    """Classic STROBE flow: retained boxes down the centre, exclusions right."""
+def _flow_fig(table1: dict, plt):
     import textwrap
 
-    steps = table1.get("attrition", [])
-    n_of = lambda strata, k: ((table1.get(strata) or {}).get(k) or {}).get("n")
-    box_h, gap, main_x, main_w, side_x, side_w = 0.95, 0.75, 3.0, 4.6, 7.9, 3.4
-    pitch = box_h + gap
-    height = 1.0 + pitch * len(steps) + 1.2
-    fig = plt.figure(figsize=(10.5, height))
+    from matplotlib.patches import Rectangle
+
+    blocks = _flow_blocks(table1)
+    mx, mw = 0.25, 3.7                  # main column: left edge, width
+    xx, xw = 4.35, _W - 4.35 - 0.2      # exclusion column
+    ops = []                            # deferred drawing: (fn, args)
+    y = 0.55
+
+    def text(x, yy, t, **kw):
+        ops.append(("text", (x, yy, t), kw))
+
+    def rect(x, yy, w, h, color, lw=1.2, dashed=False):
+        ops.append(("rect", (x, yy, w, h, color, lw, dashed), {}))
+
+    def line(x1, y1, x2, y2, color=_INK, arrow=True):
+        ops.append(("line", (x1, y1, x2, y2, color, arrow), {}))
+
+    flow = table1.get("flow") or {}
+    title = flow.get("title") or (table1.get("metadata") or {}).get("task", "")
+    if flow.get("site"):
+        title += f" · {flow['site']}"
+    text(mx, 0.25, title, fontsize=11, fontweight="bold")
+
+    last_main_bottom = None
+    for k, b in enumerate(blocks):
+        if b["kind"] == "main":
+            lines = ([b["title"]] + ([b["note"]] if b["note"] else []) + [b["count"]]
+                     + ([b["rows"]] if b.get("rows") else []))
+            h = 0.2 + _LINE * len(lines)
+            if last_main_bottom is not None:
+                line(mx + mw / 2, last_main_bottom, mx + mw / 2, y)
+            rect(mx, y, mw, h, _INK)
+            for j, t in enumerate(lines):
+                bold = j == 0 or t == b["count"]
+                text(mx + mw / 2, y + 0.18 + j * _LINE, t, ha="center",
+                     fontsize=8.5, fontweight="bold" if bold else "normal",
+                     color=_INK if bold else _INK_2)
+            last_main_bottom = y + h
+            y += h + 0.35
+        elif b["kind"] == "exclude":
+            shown = [(r, n) for r, n in b["items"] if n != 0]
+            zero = [r for r, n in b["items"] if n == 0]
+            body = []
+            for r, n in shown:
+                wrapped = textwrap.wrap(r, 46) or [r]
+                body.append((wrapped[0], _fmt(n)))
+                body += [(w, "") for w in wrapped[1:]]
+            foot = textwrap.wrap("Also checked, none excluded: " + "; ".join(zero), 62) \
+                if zero else []
+            total = sum(n for _r, n in shown) if all(isinstance(n, int) for _r, n in shown) \
+                else None
+            n_lines = (1 if shown else 0) + len(body) + len(foot)
+            h = 0.16 + _LINE * n_lines
+            top = y - 0.1
+            mid = top + h / 2
+            line(mx + mw / 2, mid, xx, mid, _FLOW_RED)
+            rect(xx, top, xw, h, _FLOW_RED if shown else _INK_2, lw=1.0, dashed=not shown)
+            yy = top + 0.17
+            if shown:
+                head = "Excluded" + (f" (n = {total:,})" if total is not None else "")
+                text(xx + 0.1, yy, head, fontsize=8.5, fontweight="bold", color=_FLOW_RED)
+                yy += _LINE
+            for t, n in body:
+                text(xx + 0.18, yy, ("• " if n else "  ") + t, fontsize=8.2)
+                if n:
+                    text(xx + xw - 0.1, yy, n, ha="right", fontsize=8.2, fontweight="bold")
+                yy += _LINE
+            for t in foot:
+                text(xx + 0.18, yy, t, fontsize=7.4, color=_INK_2, style="italic")
+                yy += _LINE
+            y = top + h + 0.3
+        elif b["kind"] == "outcome":
+            cats = b["categories"]
+            whole = sum(c["n_encounters"] for c in cats) \
+                if all(isinstance(c["n_encounters"], int) for c in cats) else None
+            h = 0.2 + _LINE * (len(cats) + 1)
+            line(mx + mw / 2, last_main_bottom, mx + mw / 2, y)
+            rect(mx, y, _W - mx - 0.2, h, _INK)
+            text(mx + 0.12, y + 0.18, b["title"], fontsize=8.5, fontweight="bold")
+            for j, c in enumerate(cats):
+                yy = y + 0.18 + (j + 1) * _LINE
+                text(mx + 0.22, yy, "• " + c["label"], fontsize=8.2)
+                text(_W - 0.32, yy, _fmt(c["n_encounters"]) + _pct(c["n_encounters"], whole),
+                     ha="right", fontsize=8.2, fontweight="bold")
+            last_main_bottom = y + h
+            y += h + 0.35
+        elif b["kind"] == "split":
+            sw = (_W - mx - 0.2 - 0.25) / 2
+            rule = b.get("rule")
+            arms = []
+            for name, label in (("train", "Training (75%)"), ("test", "Test (25%)")):
+                a = b.get(name, {})
+                ls = [label, f"{_fmt(a.get('n_encounters'))} encounters · "
+                             f"{_fmt(a.get('n_patients'))} patients"]
+                if a.get("n_rows") != a.get("n_encounters"):
+                    ls.append(f"{_fmt(a.get('n_rows'))} prediction rows")
+                ls.append(f"Events: {_fmt(a.get('n_events'))}"
+                          + _pct(a.get("n_events"), a.get("n_encounters")))
+                if name == "test":
+                    seen = _fmt(a.get("n_patients_also_in_train"))
+                    ls.append(f"Split by patient: {seen} patients in both arms"
+                              if rule == "patient"
+                              else f"Split by date: {seen} patients also in training")
+                arms.append(ls)
+            h = 0.2 + _LINE * max(len(ls) for ls in arms)
+            cx = [mx + sw / 2, mx + sw * 1.5 + 0.25]
+            stem = (cx[0] + cx[1]) / 2
+            line(stem, last_main_bottom, stem, y - 0.15, arrow=False)
+            line(cx[0], y - 0.15, cx[1], y - 0.15, arrow=False)
+            for c in cx:
+                line(c, y - 0.15, c, y)
+            for j, ls in enumerate(arms):
+                x0 = mx + j * (sw + 0.25)
+                rect(x0, y, sw, h, _INK)
+                for i, t in enumerate(ls):
+                    text(x0 + 0.12, y + 0.18 + i * _LINE, t, fontsize=8.5 if i == 0 else 8.2,
+                         fontweight="bold" if i == 0 else "normal",
+                         color=_INK if i < 2 else _INK_2)
+            y += h + 0.2
+
+    # Footnotes recorded with strobe.note() (e.g. code-status coverage).
+    for n in flow.get("notes") or []:
+        for t in textwrap.wrap(n, 118):
+            text(mx, y + 0.05, t, fontsize=7.4, color=_INK_2, style="italic")
+            y += _LINE * 0.9
+        y += 0.06
+
+    height = y + 0.1
+    fig = plt.figure(figsize=(_W, height))
     ax = fig.add_axes([0, 0, 1, 1])
-    ax.set_xlim(0, 10.5)
-    ax.set_ylim(height, 0)                      # 1 unit = 1 inch, top-down
+    ax.set_xlim(0, _W)
+    ax.set_ylim(height, 0)
     ax.axis("off")
-    fig.patch.set_facecolor(_SURFACE)
-    task = (table1.get("metadata") or {}).get("task", "")
-    ax.text(0.3, 0.45, f"STROBE cohort flow — {task}", fontsize=12,
-            fontweight="bold", color=_INK, va="center")
-
-    for i, s in enumerate(steps):
-        y = 1.0 + box_h / 2 + i * pitch
-        unit = _unit(s)
-        detail = f"n = {_fmt(s.get(f'n_{unit}'))} {_UNIT_LABEL[unit]}"
-        extra = []
-        if "n_patients" in s:
-            extra.append(f"{_fmt(s['n_patients'])} patients")
-        if s.get("n_rows") != s.get(f"n_{unit}"):
-            extra.append(f"{_fmt(s['n_rows'])} rows")
-        title = textwrap.shorten(s["step"], 58, placeholder="…")
-        _strobe_box(ax, main_x, y, main_w, box_h,
-                    "\n".join([title, detail, " · ".join(extra)]).rstrip(),
-                    _RETAINED, bold_first=True)
-        if i == 0:
-            continue
-        top = y - box_h / 2 - gap
-        _arrow(ax, (main_x, top), (main_x, y - box_h / 2))
-        mid = top + gap / 2
-        excluded = s.get(f"n_excluded_{unit}")
-        if excluded is None:                    # unit switched at this step
-            ax.text(main_x + 0.15, mid, "admissions combined into stays",
-                    fontsize=7.5, color=_INK_2, style="italic", va="center")
-            continue
-        muted = excluded == 0
-        pts = s.get("n_excluded_patients")
-        text = f"Excluded: {_fmt(excluded)} {_UNIT_LABEL[unit]}"
-        if pts is not None:
-            text += f"\n{_fmt(pts)} patients"
-        ax.plot([main_x, side_x - side_w / 2], [mid, mid], color=_INK_2, lw=0.8,
-                alpha=0.5 if muted else 1)
-        _strobe_box(ax, side_x, mid, side_w, 0.55, text,
-                    _INK_2 if muted else _EXCLUDED, muted=muted)
-
-    # Final cohort -> train / test, with the label split in the parent box.
-    y_last = 1.0 + box_h / 2 + (len(steps) - 1) * pitch
-    if table1.get("by_label"):
-        ax.text(main_x, y_last + box_h / 2 + 0.18,
-                f"label 1: {_fmt(n_of('by_label', '1'))}   ·   label 0: "
-                f"{_fmt(n_of('by_label', '0'))}  ({JOIN_LABEL})",
-                ha="center", va="center", fontsize=8, color=_INK_2)
-    y_split = y_last + box_h / 2 + 1.0
-    for x, name in ((main_x - 1.3, "train"), (main_x + 1.3, "test")):
-        _arrow(ax, (main_x, y_last + box_h / 2 + 0.32), (x, y_split - 0.3))
-        _strobe_box(ax, x, y_split, 2.2, 0.6,
-                    f"{name}\n{_fmt(n_of('by_split', name))} {JOIN_LABEL}",
-                    _RETAINED, bold_first=True)
+    for kind, args, kw in ops:
+        if kind == "text":
+            x, yy, t = args
+            ax.text(x, yy, t, va="center", ha=kw.pop("ha", "left"),
+                    color=kw.pop("color", _INK), **kw)
+        elif kind == "rect":
+            x, yy, w, h, color, lw, dashed = args
+            ax.add_patch(Rectangle((x, yy), w, h, fill=False, ec=color, lw=lw,
+                                   ls="--" if dashed else "-"))
+        else:
+            x1, y1, x2, y2, color, arrow = args
+            if arrow:
+                ax.annotate("", xy=(x2, y2), xytext=(x1, y1),
+                            arrowprops=dict(arrowstyle="-|>", color=color, lw=0.9,
+                                            shrinkA=0, shrinkB=0, mutation_scale=9))
+            else:
+                ax.plot([x1, x2], [y1, y2], color=color, lw=0.9)
     return fig
 
 

@@ -292,15 +292,38 @@ def test_split_is_decided_per_encounter():
     assert set(out["split"].to_list()) == {"train", "test"}
 
 
-def test_a_patient_may_span_both_arms_at_encounter_grain():
-    """The accepted price of the temporal cut, pinned so it is never a surprise.
-
-    Encounters a year apart land on opposite sides of the boundary, so a returning
-    patient appears in both arms. Measured at ~0.4% of patients on the real MIMIC
-    mortality cohort. If this ever needs to be zero, drop test encounters whose
-    patient_id also appears in train — do NOT go back to patient-grain dealing.
-    """
+def test_mimic_split_never_puts_one_patient_in_both_arms():
+    """MIMIC is split at random, so a patient's LATER admission could otherwise
+    sit in training while an EARLIER one is in test: the model would learn from
+    that patient's future (Saeb 2017, record-wise vs subject-wise splits).
+    Every encounter of a patient goes to the arm of a hash of patient_id."""
     out = assign_split(_two_encounters_per_patient(), "mimic")
+
+    per_patient = out.group_by("patient_id").agg(
+        pl.col("split").n_unique().alias("n_splits"))
+    assert per_patient["n_splits"].max() == 1
+    assert set(out["split"].to_list()) == {"train", "test"}
+
+
+def test_mimic_split_refuses_a_cohort_without_patient_ids():
+    """Falling back to the encounter would quietly bring back the leak the
+    patient-level split exists to remove, so a MIMIC cohort with no patient_id
+    column, or with a blank one, stops the build."""
+    df = _two_encounters_per_patient()
+    with pytest.raises(ValueError, match="patient_id"):
+        assign_split(df.drop("patient_id"), "mimic")
+    blank = df.with_columns(
+        pl.when(pl.col("patient_id") == "P0").then(None)
+        .otherwise(pl.col("patient_id")).alias("patient_id"))
+    with pytest.raises(ValueError, match="patient_id"):
+        assign_split(blank, "mimic")
+
+
+def test_temporal_split_keeps_returning_patients_in_both_arms():
+    """Non-MIMIC sites split by date. A patient seen in training who returns
+    after the cut is scored with past data only — that is deployment, not
+    leakage — so the temporal split stays encounter-grain."""
+    out = assign_split(_two_encounters_per_patient(), "external")
 
     per_patient = out.group_by("patient_id").agg(
         pl.col("split").n_unique().alias("n_splits"))
@@ -325,12 +348,13 @@ def test_temporal_regime_keeps_train_behind_test():
     assert train_max < test_min
 
 
-def test_split_works_without_a_patient_id_column():
+def test_temporal_split_works_without_a_patient_id_column():
+    """Only the MIMIC (random) split needs patient_id; the temporal one does not."""
     cohort = pl.DataFrame({
         "hospitalization_join_id": [f"E{i}" for i in range(40)],
         "admission_dttm": [T0 + timedelta(days=i) for i in range(40)],
     })
-    out = assign_split(cohort, "mimic")
+    out = assign_split(cohort, "external")
     assert set(out["split"].to_list()) == {"train", "test"}
 
 
@@ -343,6 +367,7 @@ def test_split_boundary_never_empties_an_arm(n, expected):
 def test_two_block_cohort_carries_both_arms():
     cohort = pl.DataFrame({
         "hospitalization_join_id": ["A", "B"],
+        "patient_id": ["pA", "pB"],
         "admission_dttm": [T0, T0 + timedelta(days=1)],
     })
     out = assign_split(cohort, "mimic")

@@ -47,7 +47,7 @@ def synth_episodic(n: int = 700, seed: int = 21) -> pl.DataFrame:
         "prediction_id": [f"P{i:04d}" for i in range(n)],
         "split": ["test"] * n,
         "y_prob": np.clip(rng.beta(2, 6, n) + 0.35 * y, 0.001, 0.999),
-        "label_icu_readmission": y,
+        "label_icu_readmission_or_death": y,
         "sex_category": rng.choice(["Female", "Male"], n),
         "race_category": rng.choice(["White", "Black"], n),
         "age_at_admission": rng.integers(20, 95, n),
@@ -202,7 +202,7 @@ def test_episodic_bundle_has_no_separate_dca_file(episodic_dir):
 def test_below_direction_task_runs_end_to_end(tmp_path):
     """extubation_failure_24h acts on LOW risk — the direction-aware path."""
     df = synth_episodic().rename(
-        {"label_icu_readmission": "label_extubation_failure_24h"})
+        {"label_icu_readmission_or_death": "label_extubation_failure_24h"})
     out = run(tmp_path, df, "extubation_failure_24h", "episodic")
     payload = load(out, "hospitalization_level")
     assert payload["metadata"]["clinical_direction"] == "below"

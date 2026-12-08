@@ -21,5 +21,6 @@ hospitalization_join_id. See features/_config.py:ELF_SCHEMA.
 """
 
 from flair_benchmark.features.extractors import get_meds_stream
+from flair_benchmark.features.point_in_time import model_inputs, point_in_time
 
-__all__ = ["get_meds_stream"]
+__all__ = ["get_meds_stream", "model_inputs", "point_in_time"]

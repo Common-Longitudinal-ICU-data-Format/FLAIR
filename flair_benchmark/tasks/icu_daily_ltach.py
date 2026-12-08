@@ -11,8 +11,8 @@ Cohort (unconditional all-comers ICU, stitched-encounter grain):
   on discharge_category. The cohort is identical to Task 1.
 
 Label (label_ltach):
-  1 iff the encounter's FINAL discharge_category (lowercased, stripped) matches
-    regex r"ltach|long.?term"
+  1 iff the encounter's FINAL discharge_category is the CLIF 2.1 mCIDE value
+    "Long Term Care Hospital (LTACH)" (compared lowercased and stripped)
   0 otherwise — including Expired, Hospice, Home, SNF, Rehab, AMA, Other,
   Still Admitted, and null. Null and Still Admitted are intentionally
   retained as negatives. T1 and T2 are NOT a partition: a Home discharge
@@ -48,13 +48,16 @@ from __future__ import annotations
 import polars as pl
 
 from flair_benchmark.cohort.clif import read_flair_config
+from flair_benchmark.cohort.encounter import FLOW as ENCOUNTER_FLOW
 from flair_benchmark.cohort.encounter import build_icu_encounter_cohort
-from flair_benchmark.cohort.stitch import assign_split
-from flair_benchmark.cohort.strobe import record
+from flair_benchmark.cohort.stitch import assign_split, split_rule
+from flair_benchmark.cohort.strobe import outcome, split_summary
 from flair_benchmark.tasks._finalize import finalize_cohort
+from flair_benchmark.tasks.icu_daily_mortality import DEATH_OR_HOSPICE
 
 META = {
     "name": "icu_daily_ltach",
+    "flow_title": "Daily prediction of discharge to long-term acute care (LTAC)",   # title of the cohort flow diagram
     "display_name": "ICU Daily LTACH Discharge (7AM, binary)",
     "task_class": "outcome",
     "temporal_pattern": "continuous",
@@ -62,12 +65,12 @@ META = {
     "task_type": "binary",
     # Clinical policy — this task owns it; value-validated in tasks/__init__.py.
     "clinical_threshold": 0.5,
-    "clinical_action": "early rehabilitation and care-transition planning",
+    "clinical_action": "LTAC transfer planning",
     "clinical_direction": "above",
     "report_mode": "continuous",
     "landmark_horizon": 30,
     "dca_axis": {"event": "LTACH discharge",
-                 "action": "early rehabilitation and care-transition planning"},
+                 "action": "LTAC transfer planning"},
     "label_column": "label_ltach",
     "positive_class": "ltach_discharge",
     "input_window_hours": None,
@@ -99,6 +102,10 @@ META = {
     ],
 }
 
+# The CLIF 2.1 mCIDE hospitalization.discharge_category value that is the outcome.
+# (CLIF spells it LTACH; prose in the paper and diagrams says LTAC.)
+LTAC_DISCHARGE = "Long Term Care Hospital (LTACH)"
+
 OUTPUT_COLS = [
     "hospitalization_id", "hospitalization_join_id", "prediction_dttm",
     # End of the stay's prediction window (first ICU stay end / discharge /
@@ -118,12 +125,20 @@ def build(flair_config: str) -> pl.DataFrame:
 
     disp = pl.col("discharge_category").str.to_lowercase().str.strip_chars()
     df = df.with_columns(
-        disp.str.contains(r"ltach|long.?term")
+        (disp == LTAC_DISCHARGE.lower())
             .fill_null(False)
             .cast(pl.Int32)
             .alias(META["label_column"])
     )
 
+    outcome(df, ENCOUNTER_FLOW["outcomes"], [
+        ("Discharged to a long-term acute care (LTAC) hospital",
+         pl.col(META["label_column"]) == 1),
+        ("Died in hospital or discharged to hospice",
+         disp.is_in([v.lower() for v in DEATH_OR_HOSPICE])),
+        ("Discharged alive, other destination", pl.lit(True)),
+    ])
+
     df = assign_split(df, cfg["site"], admission_col="prediction_dttm").pipe(
-        record, "Final cohort (75% train / 25% test)")
+        split_summary, META["label_column"], rule=split_rule(cfg["site"]))
     return finalize_cohort(df, OUTPUT_COLS, META)

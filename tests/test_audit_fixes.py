@@ -90,16 +90,19 @@ def test_at_least_one_live_task_acts_on_low_risk():
 
 
 def test_mimic_split_is_pinned_forever():
-    """The MIMIC split is fixed: encounters ordered by sha256 of the join id.
+    """The MIMIC split is fixed: patients ordered by sha256 of patient_id.
 
-    This fixture freezes the exact assignment. It must never change; if it fails,
-    the split changed and every MIMIC result is void.
+    This fixture freezes the exact assignment. It must never change; if it
+    fails, the split changed and every MIMIC result is void. (The split moved
+    from the encounter to the patient in docs/adr/0001, so MIMIC results from
+    before that change must be re-run.)
     """
     from flair_benchmark.cohort.stitch import assign_split
 
     ids = [f"g{i:02d}" for i in range(20)]
     df = pl.DataFrame({
         "hospitalization_join_id": ids,
+        "patient_id": ids,                     # one encounter per patient
         "admission_dttm": [BASE] * 20,
     })
     out = assign_split(df, "mimic")
@@ -159,7 +162,7 @@ def test_validate_taxonomy_rejects_bad_policy_values():
     name = "icu_daily_ltach"
     good = {"name": name, "task_type": "binary", "task_class": "outcome",
             "temporal_pattern": "continuous", "prediction_unit": "one-per-window",
-            "clinical_threshold": 0.5, "clinical_action": "early rehabilitation and care-transition planning",
+            "clinical_threshold": 0.5, "clinical_action": "LTAC transfer planning",
             "clinical_direction": "above", "report_mode": "continuous",
             "landmark_horizon": 30}
     _validate_taxonomy(name, good)                          # passes

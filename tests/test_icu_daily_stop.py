@@ -218,6 +218,7 @@ def test_mimic_no_dates_is_random_and_skips_cutoff():
     # filter (the benchmark window lives upstream), so a far-future row survives.
     df = pl.DataFrame({
         "hospitalization_join_id": [str(i) for i in range(20)] + ["future"],
+        "patient_id": [f"p{i}" for i in range(21)],
         "admission_dttm": [_dt(2020, 1, 1 + i) for i in range(20)] + [_dt(2026, 5, 1)],
     })
     out = assign_split(df, site="mimic")
@@ -382,6 +383,7 @@ if __name__ == "__main__":
 def test_mimic_split_identical_regardless_of_row_order():
     df = pl.DataFrame({
         "hospitalization_join_id": [f"e{i}" for i in range(40)],
+        "patient_id": [f"p{i}" for i in range(40)],
         "admission_dttm": [_dt(2020, 1, 1)] * 40,
     })
     a = assign_split(df, site="mimic").sort("hospitalization_join_id")
