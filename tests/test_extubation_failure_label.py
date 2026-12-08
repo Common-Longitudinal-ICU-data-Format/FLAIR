@@ -489,3 +489,19 @@ def test_t3_reports_how_many_encounters_had_skipped_device_rows(monkeypatch):
     assert "were skipped in <10 encounters" in line
     assert ";" not in line
 
+
+
+def test_t3_a_death_recorded_before_the_extubation_is_not_called_discharged_alive(monkeypatch):
+    """A death time earlier than the extubation row (a terminal extubation
+    charted late, or a date-only death time) is excluded under its own reason.
+    It used to sit under 'Discharged alive within 24 h without reintubation'."""
+    out, steps = _build_cases(monkeypatch, {
+        "e_dead_first": (_dt(1, 9), _dt(1, 9), None),      # died 1 h before the row
+        "e_alive": (None, _dt(5, 0), None),
+        "e_home_early": (None, _dt(1, 20), None),          # truly discharged alive < 24 h
+    })
+    excluded = {s["reason"]: s.get("n_excluded_encounters") for s in steps if "reason" in s}
+
+    assert excluded[t3.FLOW["x_died_before"]] == 1
+    assert excluded[t3.FLOW["x_unobservable"]] == 1        # e_home_early only
+    assert out["hospitalization_join_id"].to_list() == ["e_alive"]

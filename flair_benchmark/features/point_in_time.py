@@ -65,7 +65,8 @@ def point_in_time(events: pl.DataFrame | pl.LazyFrame,
     events  needs hospitalization_join_id and time (any other columns pass
             through, except banned ones).
     cohort  needs prediction_id, hospitalization_join_id and prediction_dttm.
-    Returns one row per (prediction row, visible event), keyed by prediction_id.
+    Returns one row per (prediction row, visible event), keyed by prediction_id,
+    lazy when `events` is lazy.
     """
     rows = cohort.select(["prediction_id", JOIN_ID, "prediction_dttm"])
     # prediction_id is the key every later group-by uses: a repeated or blank
@@ -78,6 +79,9 @@ def point_in_time(events: pl.DataFrame | pl.LazyFrame,
         raise ValueError(
             f"point_in_time needs one non-null prediction_id per row: {ids['n']} rows, "
             f"{ids['unique']} distinct, {ids['blank']} blank.")
+    # The result follows the events: a lazy scan stays lazy. The cohort rows
+    # are converted to match, so the two tables may be of different kinds.
+    rows = rows.lazy() if isinstance(events, pl.LazyFrame) else rows.lazy().collect()
     out = (
         events.join(rows, on=JOIN_ID, how="inner")
         .filter(pl.col("time") <= pl.col("prediction_dttm"))

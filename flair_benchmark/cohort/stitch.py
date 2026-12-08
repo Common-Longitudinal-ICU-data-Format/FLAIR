@@ -354,12 +354,22 @@ def assign_split(cohort: pl.DataFrame, site: str, *,
                 "patient_id on every row; this cohort has none or has blanks.")
         return _every_row_split(
             _random_split_by_group(cohort, train_ratio, group="patient_id"))
+    # Sorting puts a null date first, which would send that encounter to
+    # training by accident.
+    undated = (cohort.group_by(JOIN_ID).agg(pl.col(admission_col).min().alias("_first"))
+               .filter(pl.col("_first").is_null()).height)
+    if undated:
+        raise ValueError(f"assign_split orders encounters by {admission_col}, and "
+                         f"{undated} encounters have none.")
     return _every_row_split(_ratio_split_by_group(cohort, admission_col, train_ratio))
 
 
 def _every_row_split(out: pl.DataFrame) -> pl.DataFrame:
     """A row with no arm would vanish from every count without an error."""
-    lost = out.filter(~pl.col("split").is_in(["train", "test"])).height
+    # A null split makes is_in() null, and a filter drops null rows without a
+    # word, so nulls are counted explicitly.
+    lost = out.filter(pl.col("split").is_null()
+                      | ~pl.col("split").is_in(["train", "test"])).height
     if lost:
         raise ValueError(f"assign_split left {lost} rows without a train/test arm "
                          "(blank key or blank date?)")

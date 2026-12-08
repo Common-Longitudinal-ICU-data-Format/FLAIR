@@ -52,3 +52,27 @@ def test_render_strobe_pngs(tmp_path):
     assert [p.name for p in paths] == ["strobe.png", "strobe.svg", "strobe.pdf",
                                       "strobe_attrition.png"]
     assert all(p.stat().st_size > 0 for p in paths)
+
+
+def test_a_masked_patient_overlap_cannot_be_found_from_the_arm_patient_counts():
+    """At a date-split site: training patients + test patients - overlap =
+    cohort patients, and the cohort patients are published. With both arm
+    counts printed, a masked overlap of 3 is one subtraction away."""
+    strobe.reset()
+    df = pl.DataFrame({
+        "hospitalization_join_id": [f"e{i}" for i in range(200)],
+        # 197 patients: p0, p1 and p2 have one encounter in each arm
+        "patient_id": [f"p{i}" for i in range(150)] + ["p0", "p1", "p2"]
+                      + [f"q{i}" for i in range(47)],
+        "label": [0] * 200,
+        "split": ["train"] * 150 + ["test"] * 50,
+    })
+    strobe.split_summary(df, "label", rule="date")
+
+    split = strobe.flow()["split"]
+
+    assert split["test"]["n_patients_also_in_train"] == "<10"
+    exact = [arm for arm in ("train", "test") if isinstance(split[arm]["n_patients"], int)]
+    assert len(exact) < 2, "150 + 50 - 197 = 3 gives the masked overlap back"
+    # inside the site the exact counts are still available
+    assert strobe.flow(suppressed=False)["split"]["test"]["n_patients"] == 50

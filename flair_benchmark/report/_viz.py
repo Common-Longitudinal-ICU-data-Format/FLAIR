@@ -498,7 +498,13 @@ def _flow_blocks(table1: dict) -> list[dict]:
     split = flow.get("split")
     if split:
         arms = []
-        for name, label in (("train", "Training set (75%)"), ("test", "Test set (25%)")):
+        # Say which rule made the arms: it differs by site (see assign_split).
+        by_date = split.get("rule") == "date"
+        labels = (("train", "Training set (earliest 75% of encounters)"),
+                  ("test", "Test set (latest 25% of encounters)")) if by_date else (
+                  ("train", "Training set (75% of patients, at random)"),
+                  ("test", "Test set (25% of patients)"))
+        for name, label in labels:
             a = split.get(name, {})
             rows = [(a.get("n_encounters"), label, 0),
                     (a.get("n_patients"), "Patients", 1)]
@@ -662,12 +668,12 @@ def _strobe_attrition_fig(table1: dict, plt):
             edgecolor=_SURFACE, linewidth=2)
     ax.barh(ys, lost, left=kept, height=0.6, color=_EXCLUDED,
             label="excluded at this step", edgecolor=_SURFACE, linewidth=2)
-    span = max((k + l for k, l in zip(kept, lost)), default=1) or 1
-    for y, s, k, l in zip(ys, steps, kept, lost):
+    span = max((k + gone for k, gone in zip(kept, lost)), default=1) or 1
+    for y, s, k, gone in zip(ys, steps, kept, lost):
         label = _fmt(s.get(f"n_{_unit(s)}"))
-        if l and isinstance(s.get(f"n_excluded_{_unit(s)}"), int):
-            label += f"   (−{l:,}, −{100 * l / (k + l):.1f}%)"
-        ax.text(k + l + span * 0.01, y, label, va="center", fontsize=8,
+        if gone and isinstance(s.get(f"n_excluded_{_unit(s)}"), int):
+            label += f"   (−{gone:,}, −{100 * gone / (k + gone):.1f}%)"
+        ax.text(k + gone + span * 0.01, y, label, va="center", fontsize=8,
                 color=_INK)
     switch = next((i for i, s in enumerate(steps) if "n_encounters" in s), None)
     if switch:

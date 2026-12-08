@@ -394,3 +394,25 @@ def test_mimic_split_refuses_an_empty_patient_id(blank):
     with pytest.raises(ValueError, match="patient_id"):
         assign_split(df, "mimic")
 
+
+
+def test_split_refuses_a_row_without_an_encounter_id():
+    """A row whose encounter id is null gets no arm. It must stop the build,
+    not vanish from the training and test counts."""
+    cohort = pl.DataFrame({
+        "hospitalization_join_id": [f"E{i}" for i in range(9)] + [None],
+        "admission_dttm": [T0 + timedelta(days=i) for i in range(10)],
+    })
+    with pytest.raises(ValueError, match="without a train/test arm"):
+        assign_split(cohort, "external")
+
+
+def test_date_split_refuses_an_encounter_without_an_admission_date():
+    """Sorting puts a missing date first, so the encounter would land in
+    training by accident. The date split has no order for it, so it stops."""
+    cohort = pl.DataFrame({
+        "hospitalization_join_id": [f"E{i}" for i in range(10)],
+        "admission_dttm": [None] + [T0 + timedelta(days=i) for i in range(1, 10)],
+    })
+    with pytest.raises(ValueError, match="admission_dttm"):
+        assign_split(cohort, "external")

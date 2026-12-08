@@ -164,7 +164,10 @@ def note_code_status_coverage(df: pl.DataFrame, *, table_present: bool) -> pl.Da
     Call it on the output of `flag_comfort_care`, BEFORE filtering on
     comfort_care. Sites differ a lot in code-status charting; without this note
     a reader cannot tell "nobody was on comfort care" from "nothing was charted".
-    Counts below 10 are never revealed, directly or by subtraction.
+    The note itself never prints a count below 10. It does print the total
+    before the comfort-care filter, and the box after the filter is exact, so
+    a masked comfort-care exclusion can be found by subtraction. That is the
+    accepted stepwise-count limitation (ADR section 8).
     """
     from flair_benchmark.cohort.strobe import note
     from flair_benchmark.report._stats import MIN_CELL_COUNT as SMALL_CELL

@@ -217,8 +217,14 @@ def flow(*, suppressed: bool = True) -> dict:
         for key in ("n_encounters", "n_patients", "n_rows", "n_events"):
             split["train"][key], split["test"][key] = _pub_parts(
                 [_split["train"][key], _split["test"][key]])
-        split["test"]["n_patients_also_in_train"] = _pub(
-            _split["test"]["n_patients_also_in_train"])
+        overlap = _pub(_split["test"]["n_patients_also_in_train"])
+        split["test"]["n_patients_also_in_train"] = overlap
+        # Training patients + test patients - overlap = cohort patients, and
+        # the cohort patients are published. A masked overlap is hidden only
+        # if one arm's patient count is withheld too.
+        arms = [a for a in ("train", "test") if isinstance(split[a]["n_patients"], int)]
+        if isinstance(overlap, str) and len(arms) == 2:
+            split[min(arms, key=lambda a: split[a]["n_patients"])]["n_patients"] = WITHHELD
     pub = _pub if suppressed else (lambda n: n)
     return {"outcomes": outcomes(suppressed=suppressed), "split": split,
             "notes": list(_notes),

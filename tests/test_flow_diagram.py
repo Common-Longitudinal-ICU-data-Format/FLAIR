@@ -111,9 +111,19 @@ def test_outcome_and_split_boxes_report_events_and_patient_overlap(table1):
                                (20, "ICU readmission (20.0%)", 1),
                                (80, "No event (80.0%)", 1)]
     train, test = next(b for b in blocks if b["kind"] == "split")["arms"]
-    assert train[0] == (75, "Training set (75%)", 0)
-    assert test[0] == (25, "Test set (25%)", 0)
+    assert train[0] == (75, "Training set (75% of patients, at random)", 0)
+    assert test[0] == (25, "Test set (25% of patients)", 0)
     assert test[-1] == (0, "Patients also in the training set", 1)
+
+
+def test_a_date_split_says_so_on_the_training_and_test_boxes(table1):
+    """The split rule differs by site, and the boxes must say which one was
+    used: 75% of patients at random (MIMIC) or the earliest 75% of encounters."""
+    from flair_benchmark.report._viz import _flow_blocks
+    table1["flow"]["split"]["rule"] = "date"
+    train, test = next(b for b in _flow_blocks(table1) if b["kind"] == "split")["arms"]
+    assert train[0] == (75, "Training set (earliest 75% of encounters)", 0)
+    assert test[0] == (25, "Test set (latest 25% of encounters)", 0)
 
 
 def test_the_drawing_has_no_semicolons_bullets_or_colour(table1):

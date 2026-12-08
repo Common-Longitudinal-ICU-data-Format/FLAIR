@@ -167,6 +167,7 @@ FLOW = {
     "x_still_ventilated": "Died or were discharged on the ventilator",
     "x_trach_closed": "Received a tracheostomy during the first ventilation",
     "x_short": f"First ventilation shorter than {MIN_IMV_HOURS} h",
+    "x_died_before": "Death recorded before the extubation",
     "x_comfort": "Extubated to comfort care",
     "extubated": "Had a first planned extubation",
     "x_unobservable": f"Discharged alive within {HORIZON_HOURS} h without reintubation",
@@ -215,6 +216,7 @@ META = {
         "pre-existing tracheostomy",
         "first episode closed by trach sentinel "
         "(trach row within +/-1min of episode_end_dttm)",
+        "death recorded before the extubation",
         "comfort-care extubation (code status AND at the prediction time)",
         "discharged alive within 24h of extubation with no reintubation "
         "(outcome not observable)",
@@ -353,6 +355,16 @@ def build(flair_config: str) -> pl.DataFrame:
         .join(encounter_attributes(cfg, cohort),
               on="hospitalization_join_id", how="inner")
     )
+
+    # A death time earlier than the extubation row: a terminal extubation
+    # charted after the death, or a date-only death time. The patient was not
+    # extubated alive, so this is not a weaning decision, and without this step
+    # the row would be counted below as "discharged alive". A death AT the
+    # extubation minute stays in and is a failure.
+    df = df.filter(
+        pl.col("death_dttm").is_null()
+        | (pl.col("death_dttm") >= pl.col("extubation_dttm"))
+    ).pipe(record, "Alive at the extubation", reason=FLOW["x_died_before"])
 
     # The label window is anchored at the EXTUBATION, not at prediction_dttm.
     # "Failure within 24h" is 24h of being off the vent; moving the anchor with

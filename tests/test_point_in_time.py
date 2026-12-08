@@ -117,3 +117,17 @@ def test_a_row_with_no_prediction_time_sees_nothing():
         .otherwise(pl.col("prediction_dttm")).alias("prediction_dttm"))
     seen = point_in_time(_events(), cohort)
     assert "b-1" not in seen["prediction_id"].to_list()
+
+
+def test_a_lazy_event_table_works_with_an_eager_cohort_and_the_reverse():
+    """The cohort is a small table in memory and the events are usually a lazy
+    scan. Mixing the two must give the same rows as two tables of one kind."""
+    expected = point_in_time(_events(), _cohort()).sort(["prediction_id", "time"])
+
+    lazy_events = point_in_time(_events().lazy(), _cohort())
+    lazy_cohort = point_in_time(_events(), _cohort().lazy())
+
+    assert isinstance(lazy_events, pl.LazyFrame)            # follows the events
+    assert lazy_events.collect().sort(["prediction_id", "time"]).equals(expected)
+    assert isinstance(lazy_cohort, pl.DataFrame)
+    assert lazy_cohort.sort(["prediction_id", "time"]).equals(expected)
