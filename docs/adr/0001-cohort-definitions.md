@@ -33,7 +33,7 @@ are gone. The first was replaced by ward-only eligibility. The second was leakag
 | Outcome | **Reintubation or death within 24 h.** | A death without reintubation is usually a DNI patient who failed. The old rule dropped these deaths, which used post-prediction information. |
 | Comfort care | A comfort-care extubation is excluded: AND in effect at the **prediction time** (5 min before the extubation). An order charted in the last 5 minutes does not exclude. DNR/DNI stay in. Missing = full code. | Only what is known when the model is asked may decide eligibility. |
 | Window edges | A death stamped at the extubation minute is inside the window (a failure). | Otherwise it would be dropped as "not observable". |
-| Death recorded before the extubation | Excluded under its own reason. Fewer than 10 of 21,311 first extubations in MIMIC. | The row is a terminal extubation charted after the death, or the death time is date-only. The patient was not extubated alive. Before this rule these encounters sat under "Discharged alive within 24 h without reintubation". |
+| Death recorded before the extubation | Excluded under its own reason. Rare in the one site checked so far. | The row is a terminal extubation charted after the death, or the death time is date-only. The patient was not extubated alive. Before this rule these encounters sat under "Discharged alive within 24 h without reintubation". |
 | Fukuchi-style palliative proxy | Sensitivity analysis only. | Proxies guess intent from later events. |
 | Lead / minimum IMV | 5 min before extubation. First IMV ≥ 6 h. | Unchanged. |
 | Unobservable outcomes | Discharged alive < 24 h after extubation and not reintubated: excluded. | The outcome is unknown, not negative. |
@@ -220,7 +220,7 @@ of four things:
   ward. The destination is named in the transfer order, so it is known when the
   patient leaves the ICU, but the ADT row that records it is later than the
   prediction time. No feature reads it.
-- **Date-only death times.** In MIMIC, 4,194 of 7,003 death times among first
+- **Date-only death times.** In MIMIC, most death times among first
   extubations fall exactly at midnight, which is a date without a time. Most are
   deaths after discharge and do not touch the 24 h window. A death on the day of
   the extubation with a date-only time cannot be placed before or after it.

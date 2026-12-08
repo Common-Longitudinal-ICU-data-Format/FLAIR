@@ -2019,7 +2019,7 @@ z
 <table class="rev"><thead><tr><th>Finding</th><th>Result</th></tr></thead><tbody>
 <tr><td data-l="">The check that every row has a training or test arm could not see a missing arm</td><td data-l="">Fixed. The build now stops on a row with no encounter ID and on an encounter with no admission date.</td></tr>
 <tr><td data-l="">At a date-split site, the masked count of test patients also in training could be found from the two arm patient counts</td><td data-l="">Fixed by withholding one arm's patient count when that count is masked.</td></tr>
-<tr><td data-l="">A death recorded before the extubation was listed as “discharged alive within 24 h”</td><td data-l="">Fixed with its own exclusion row. Fewer than 10 of 21,311 first extubations in MIMIC.</td></tr>
+<tr><td data-l="">A death recorded before the extubation was listed as “discharged alive within 24 h”</td><td data-l="">Fixed with its own exclusion row. The analytic cohort is unchanged.</td></tr>
 <tr><td data-l="">The training and test boxes said “75%” and “25%” without saying of what</td><td data-l="">Fixed. The boxes now name the split rule.</td></tr>
 <tr><td data-l="">The prediction-time cut failed when the events were a lazy table and the cohort was in memory</td><td data-l="">Fixed. Either kind now works with the other.</td></tr>
 <tr><td data-l="">A masked exclusion row can be found by subtracting the boxes above and below it</td><td data-l="">Kept by decision. It is the stepwise-count limitation already accepted.</td></tr>
