@@ -3,6 +3,20 @@
 One command builds a task's cohort and draws its flow diagram from the same
 recorded steps, so the diagram cannot disagree with the cohort.
 
+## What a diagram looks like
+
+These four examples were drawn from a 10,000-admission synthetic dataset. The
+counts show the layout only. Counts below 10 print as `<10`.
+
+| Task | Example |
+|---|---|
+| ICU readmission or death | [`examples/icu_readmission.png`](examples/icu_readmission.png) |
+| Extubation failure within 24 h | [`examples/extubation_failure_24h.png`](examples/extubation_failure_24h.png) |
+| Daily in-hospital mortality | [`examples/icu_daily_mortality.png`](examples/icu_daily_mortality.png) |
+| Daily discharge to LTAC | [`examples/icu_daily_ltach.png`](examples/icu_daily_ltach.png) |
+
+![Example flow diagram for extubation failure within 24 h, synthetic data](examples/extubation_failure_24h.png)
+
 ## Make the four diagrams
 
 ```bash
@@ -44,8 +58,8 @@ be recovered by subtraction. The cohort itself (`cohort.parquet`) is written to
 6. Extubation task only: read the "During the first ventilation" footnote. It gives
    three encounter counts for the first ventilation, also in `table1.json`
    under `flow.counts`:
-   - rows with an unknown device (`Other`) that were skipped;
-   - `Trach Collar` rows without the `tracheostomy` flag that were skipped;
+   - rows with an unknown device (`Other`) that were skipped
+   - `Trach Collar` rows without the `tracheostomy` flag that were skipped
    - an off-ventilator row followed by the ventilator within 30 minutes, which
      was not counted as an extubation.
 
@@ -82,8 +96,8 @@ Letter case and surrounding spaces in category values do not matter
 `flair fe-meds` writes one event table per encounter. Before training, pass it
 through `flair_benchmark.features.point_in_time(events, cohort)`, which keeps
 only events at or before each row's `prediction_dttm`, and build the model
-matrix from `model_inputs(cohort)`. Nothing forces a submission to do this yet;
-it is the known open gap in the ADR.
+matrix from `model_inputs(cohort)`. Nothing forces a submission to do this yet.
+It is the known open gap in the ADR.
 
 ## How the diagram is drawn
 

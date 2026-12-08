@@ -152,6 +152,7 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
     <li>First IMV episode lasts \(\ge\) <code>MIN_IMV_HOURS = 6</code> hours (<code>episode_end_dttm − episode_start_dttm</code>): a brief peri-procedural intubation is not the weaning decision this task models. The 15/30-minute consensus windows below are artifact filters, not a cohort criterion. An encounter whose first episode fails this is excluded; its later episodes are not used.</li>
     <li><strong>Exclude</strong> pre-existing tracheostomy (<code>is_pre_existing_trach</code>).</li>
     <li><strong>Exclude</strong> first episode closed by a trach sentinel (±1 min tolerance via <code>TRACH_CLOSURE_TOLERANCE_MIN = 1</code>; <code>_drop_trach_closed</code>). The encounter is excluded, not moved on to its next episode.</li>
+    <li><strong>Exclude</strong> a death recorded before the extubation (<code>death_dttm &lt; extubation_dttm</code>): a terminal extubation charted after the death, or a date-only death time. A death at the extubation minute stays in and is a failure.</li>
     <li><strong>Exclude</strong> comfort-care extubation: code status comfort care / allow natural death (AND) in effect at <code>prediction_dttm</code>, in this encounter (<code>cohort/code_status.py</code>). DNR/DNI patients stay in; missing code status counts as full code.</li>
     <li><strong>Exclude</strong> unobservable outcome (discharged alive &lt;24h post-extubation, not reintubated).</li>
   </ul>
@@ -210,6 +211,7 @@ flowchart TD
   ximv["EXCLUDE: no IMV episode"]
   xpre["EXCLUDE: pre-existing trach<br/>OR no confirmed extubation"]
   xtrach["EXCLUDE: trach-closed first episode<br/>(decannulation ≠ extubation)"]
+  xdead["EXCLUDE: death recorded<br/>before the extubation"]
   xpall["EXCLUDE: comfort-care extubation<br/>(code status AND at prediction time)"]
   xamb["EXCLUDE: ambiguous censoring<br/>(discharged alive &lt;24h post-extub,<br/>no death, no reintub)"]
   raw --> cohort --> loadresp --> detect --> filter --> trach --> pred --> reint --> lab --> decide
@@ -218,6 +220,7 @@ flowchart TD
   detect -.-> ximv
   filter -.-> xpre
   trach -.-> xtrach
+  reint -.->|death before extubation| xdead
   pred -.->|comfort care| xpall
   decide -.->|censored| xamb
   classDef excl fill:#fbeaea,stroke:#cc6666,stroke-dasharray:4 3,color:#933;
@@ -243,6 +246,7 @@ flowchart TD
     <li>Drop trach-closed first episodes via <code>_drop_trach_closed</code>: any first episode whose <code>episode_end_dttm</code> coincides with a <code>tracheostomy = 1</code> row within ±1 minute (decannulation ≠ extubation).</li>
     <li>Extract second-episode starts as \(t_{\text{reint}}^i\) = <code>episode_start_dttm</code> where <code>episode_index = 2</code> (left join; null if none).</li>
     <li>Join encounter-level \(t_{\text{death}}^i\) and \(t_{\text{disch}}^i\).</li>
+    <li>Drop encounters whose death is recorded before the extubation.</li>
     <li>Drop comfort-care extubations (code status AND in effect at <code>prediction_dttm</code>).</li>
     <li>Compute \(y_i = \texttt{\_reintub} \lor \texttt{\_died}\).</li>
     <li>Drop unobservable outcomes (the diamond).</li>
