@@ -43,13 +43,13 @@
       <span class="tid">TASK · one-per-stay</span>
       <h3>Extubation Failure within 24h</h3>
       <p>5 min before the first confirmed extubation, will the patient be
-         reintubated within 24h? Consensus-window IMV episode detector.</p>
+         reintubated or die within 24h? Consensus-window IMV episode detector.</p>
     </a>
     <a class="card" href="icu_readmission.html">
       <span class="tid">TASK · one-per-stay</span>
-      <h3>Unplanned ICU Readmission</h3>
-      <p>At first-ICU discharge, will the patient reach a Ward and later return
-         to the ICU in the same hospitalization? Planned returns are excluded. ADT-only.</p>
+      <h3>ICU Readmission or Death after Ward Transfer</h3>
+      <p>At first-ICU discharge to a Ward, will the patient return to the ICU or
+         die in the same hospitalization? Comfort care at ICU discharge is excluded.</p>
     </a>
   </div>
 
@@ -111,8 +111,8 @@
   <p>
     Each task ends with a train/test split
     (<code>flair_benchmark.cohort.stitch.assign_split</code>, keyed on
-    <code>prediction_dttm</code>): temporal (oldest 75% train, newest 25% test);
-    deterministic random 75/25 for <code>site="mimic"</code>. There are no split
+    <code>prediction_dttm</code>): by date at most sites (oldest 75% train, newest 25% test), and
+    at random by patient for <code>site="mimic"</code>. There are no split
     options. It persists a parquet with <code>prediction_dttm</code> (the prediction
     time and the only data boundary: data at or before it may be used, nothing after),
     the label column, <code>split</code>, and demographics. Datetimes are naive wall-clock-local

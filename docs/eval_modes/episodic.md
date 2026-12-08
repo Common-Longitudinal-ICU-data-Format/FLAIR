@@ -9,8 +9,8 @@ Shipped tasks that use it:
 
 | task | clinical threshold | direction | meaning |
 |---|---|---|---|
-| `icu_readmission` | 0.20 | `above` | keep in ICU when readmission risk ≥ 0.20 |
-| `extubation_failure_24h` | 0.10 | `below` | extubate when failure risk < 0.10 |
+| `icu_readmission` | 0.20 | `above` | keep in ICU when the risk of readmission or death ≥ 0.20 |
+| `extubation_failure_24h` | 0.10 | `below` | extubate when the risk of reintubation or death < 0.10 |
 
 ## The command
 

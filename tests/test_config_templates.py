@@ -193,3 +193,17 @@ def test_multi_task_load_records_every_task_on_one_snapshot(tmp_path, monkeypatc
     assert built == ["icu_readmission", "icu_daily_mortality"]
     tasks = snap_hashes.read_hashes(tmp_path / "snap")["tasks"]
     assert set(tasks) == {"icu_readmission", "icu_daily_mortality"}
+
+
+def test_the_sample_feature_config_at_the_repo_root_loads(tmp_path):
+    """The sample at the repo root must stay usable with `flair fe-meds`."""
+    from flair_benchmark.features._config import load_feature_config
+
+    sample = Path(__file__).resolve().parents[1] / "feature_config.yaml"
+    (tmp_path / "feature_config.yaml").write_text(sample.read_text())
+    _cfg(tmp_path)   # the flair_config.yaml the sample points to, next to it
+
+    feature_cfg, flair_cfg = load_feature_config(str(tmp_path / "feature_config.yaml"))
+
+    assert flair_cfg["site"] == "s"
+    assert "meds_stream" in feature_cfg

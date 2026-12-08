@@ -272,8 +272,8 @@ Four binary ICU prediction tasks ship with FLAIR:
 |---------------|---------------|---------------|---------------|---------------|
 | `icu_daily_mortality` | Daily in-hospital mortality risk at 07:00 | continuous | one row per window | `continuous` (30-day landmark) |
 | `icu_daily_ltach` | Daily LTACH discharge risk at 07:00 | continuous | one row per window | `continuous` (30-day landmark) |
-| `extubation_failure_24h` | Extubation failure within 24 hours | episode | one row per stay | `episodic` |
-| `icu_readmission` | Unplanned ICU readmission after first ICU stay | episode | one row per stay | `episodic` |
+| `extubation_failure_24h` | Reintubation or death within 24 hours of extubation | episode | one row per stay | `episodic` |
+| `icu_readmission` | ICU readmission or in-hospital death after transfer to a ward | episode | one row per stay | `episodic` |
 
 Each task records its own metadata: task class, temporal pattern, prediction unit, label column, clinical threshold, threshold direction, and recommended report mode (`report_mode` is validated and folded into the audit hash; `build-report` itself picks the mode from `--mode` or `temporal_pattern`). The clinical policy lives inline in that task's `META`, in `flair_benchmark/tasks/<name>.py`.
 
@@ -304,10 +304,12 @@ More detail: [docs/101/tasks.md](https://github.com/Common-Longitudinal-ICU-data
 
 ### Train/test splits
 
-Every cohort is split 75% train / 25% test by stitched encounter, at every site. There are no split options; the `site` in `flair_config.yaml` picks only the order:
+Every cohort is split 75% train / 25% test, at every site. A stitched encounter is never torn across the two arms. There are no split options. The `site` in `flair_config.yaml` picks the rule:
 
-- `"site": "mimic"` — encounters ordered by the sha256 of their id. The MIMIC split is identical wherever it runs.
-- any other site — encounters ordered by their earliest time: the oldest 75% train, the newest 25% test.
+- `"site": "mimic"`: split at random **by patient** (sha256 of `patient_id`), so no patient is in both arms. MIMIC dates are shifted, so a date split means nothing there. The split is identical wherever it runs. A blank `patient_id` stops the run.
+- any other site: split **by date**. Encounters are ordered by their earliest time, the oldest 75% train and the newest 25% test. A patient can have encounters in both arms, and the flow diagram reports how many patients do.
+
+MIMIC cohorts built before the split moved from encounter to patient must be re-run.
 
 ## Features
 

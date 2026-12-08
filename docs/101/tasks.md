@@ -39,19 +39,19 @@ This runs each task's `build()` and writes two site-prefixed folders under the c
 (the same convention as flair_baseline; only the non-PHI one leaves the site):
 - `<site>_flair_phi/<task>/cohort.parquet` — the cohort (one row per `prediction_id`)
 - `<site>_flair_non_phi_for_upload/<task>/table1.json` — cohort characteristics (`age_at_admission` statistics are computed on ages capped at 89, and age publishes no min/max); its `attrition` key is the STROBE flow (counts after each inclusion/exclusion step, cells < 10 suppressed), and `metadata` carries `cohort_sha256`, `train_cohort_sha256`, `test_cohort_sha256` — SHA-256 over `hospitalization_join_id, prediction_dttm, label, split`, rows sorted by `(hospitalization_join_id, prediction_dttm)`, values as strings — plus `clifpy_version` / `polars_version` and `task_script_sha256` (task source + META policy + all of `constants.py`: benchmark window, stitch gap, ...)
-- `<site>_flair_non_phi_for_upload/<task>/strobe.png`, `strobe_attrition.png` — flow diagram + attrition chart drawn from Table 1's `attrition`
+- `<site>_flair_non_phi_for_upload/<task>/strobe.pdf`, `strobe.svg`, `strobe.png`, `strobe_attrition.png` — flow diagram (from Table 1's `flow`) and attrition chart (from its `attrition`)
 - `snapshot_path` (template default `<site>_flair_v0.0.1/`) — the site **snapshot** (frozen encounter IDs + `hashes.json` reference hashes). Created by a run with `use_snapshot: no` (the run stops if a snapshot already exists there; FLAIR never deletes one); set `use_snapshot: yes` on every later run so all models are tested on the same cohort, and keep it (as PHI). Several tasks in one call build the snapshot once and record every task's reference hashes. Table 1's `metadata.snapshot` records the audit. See [snapshot.md](snapshot.md).
 
 ### The train/test split
 
-Made in `cohort/stitch.py::assign_split`: always **75% train / 25% test**, always at
-**stitched-encounter grain** (`hospitalization_join_id`) — one encounter is never torn
-across the two arms. There are no split options; the site picks only the order:
+Made in `cohort/stitch.py::assign_split`: always **75% train / 25% test**, and one
+stitched encounter (`hospitalization_join_id`) is never torn across the two arms.
+There are no split options. The site picks the rule:
 
-| site | order of encounters |
+| site | rule |
 |---|---|
-| `mimic` | sha256 of the encounter id — MIMIC's dates are de-identified/shifted, so calendar order means nothing. Identical wherever it runs. |
-| anything else | earliest timestamp — oldest 75% train, newest 25% test |
+| `mimic` | at random **by patient** (sha256 of `patient_id`). No patient is in both arms. MIMIC's dates are shifted, so calendar order means nothing. Identical wherever it runs. A blank `patient_id` stops the run. |
+| anything else | **by date**: encounters ordered by their earliest timestamp, oldest 75% train, newest 25% test. A patient can be in both arms, and the flow diagram reports how many. |
 
 At every site except `mimic` the global benchmark window (`BENCHMARK_WINDOW_START` /
 `BENCHMARK_WINDOW_END` in `constants.py`, 2017-12-31 – 2025-12-31) is applied first,
@@ -71,8 +71,9 @@ Days to a few weeks is normal; **months means the split was wrong**.
 `train_rows_after_test_start`, `train_frac_after_test_start`) so this is checkable
 without touching PHI, and `flair build-report` warns past 60 days.
 
-> The split is always per stitched encounter (`hospitalization_join_id`); there is
-> no other grain, and `assign_split` raises on a cohort without the join id.
+> A stitched encounter (`hospitalization_join_id`) always lands whole in one arm.
+> `assign_split` raises on a cohort without the join id, on a MIMIC row without a
+> `patient_id`, and on any row it could not place in an arm.
 
 ### The cohort contract
 
@@ -164,6 +165,18 @@ Plus the descriptive fields: `name` (must equal the module filename),
 `positive_class`, `clinical_action`, `input_window_hours`, `prediction_window`,
 `window_unit` (continuous / one-per-window tasks only), `cohort_description`, `inclusion_criteria`, `exclusion_criteria`,
 `evaluation_metrics`.
+
+Two optional fields feed the cohort flow diagram and the leakage guard:
+
+- `flow_title`: the title printed on the task's flow diagram. Without it the
+  diagram uses `display_name`.
+- `secondary_label_columns`: names the other outcome columns the cohort carries,
+  such as `label_icu_readmission`. It is there for the reader. `model_inputs()`
+  removes every `label_*` column whether or not it is listed here.
+
+The diagram's box and exclusion wording lives in each task's `FLOW` dict, and each
+step is recorded with `strobe.record(df, step, reason=..., box=...)`. See
+[docs/consort/README.md](../consort/README.md).
 
 ### `build()` — signature & contract
 

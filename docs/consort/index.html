@@ -61,7 +61,7 @@ pre{background:var(--soft);padding:12px 14px;overflow-x:auto;font-size:13.5px;ma
 <body>
 <header class="band">
 <h1>FLAIR cohort definitions and flow diagrams</h1>
-<p class="lede">These are the agreed definitions for the four FLAIR tasks. Each task's flow diagram is now drawn by the benchmark code itself, so the diagram cannot disagree with the cohort. The code is on branch <code>jc_diagram</code>, and all 399 tests pass. The diagrams below come from a 10,000-admission synthetic CLIF dataset and show the layout only. Real counts come from each site's run.</p>
+<p class="lede">These are the agreed definitions for the four FLAIR tasks. Each task's flow diagram is now drawn by the benchmark code itself, so the diagram cannot disagree with the cohort. The code is on branch <code>jc_diagram</code>, and all 400 tests pass. The diagrams below come from a 10,000-admission synthetic CLIF dataset and show the layout only. Real counts come from each site's run.</p>
 <h2 style="margin-top:28px">What was decided</h2>
 <ol class="dec">
 <li><b>One rule for every cohort: use only what is known at the prediction time.</b>A rule that removes patients because of something that happens after the prediction is leakage, so the model is tested on a population nobody could identify when it runs<sup><a href="#r1">1</a></sup>. Events after the prediction belong in the outcome. This rule changed one readmission step and one extubation step.</li>

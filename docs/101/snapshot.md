@@ -118,6 +118,7 @@ leaderboard**, which compares hashes across a site's submissions.
 | mismatch | usual cause |
 |---|---|
 | `task_script_sha256` | different FLAIR code or constants than when the snapshot was made (edited task, other checkout) |
+| all four hashes, every task | the cohort rules changed in FLAIR itself after the snapshot was made. The old reference hashes no longer apply. Point `snapshot_path` at a new folder and run once with `use_snapshot: no`. |
 | `cohort_sha256` / train / test, task hash matches | the CLIF data changed (re-ETL, new rows, corrected values) |
 | encounter IDs warning | `encounter_index.parquet` was edited or replaced |
 

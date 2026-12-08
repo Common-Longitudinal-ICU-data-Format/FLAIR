@@ -54,6 +54,8 @@ Output JSON shape:
                    cohort_sha256 / train_cohort_sha256 / test_cohort_sha256 ... }
     "attrition": [ {step, n_rows, n_encounters, ...}, ... ]   # STROBE flow, added
                    # by cli.py load-task from cohort/strobe.py; suppressed
+    "flow":      { title, site, outcomes, split, notes, counts }   # what the
+                   # cohort flow diagram draws, also from cohort/strobe.py
   }
 
 Depends on: cohort/clif.py, cohort/stitch.py, constants.py, report/_stats.py
