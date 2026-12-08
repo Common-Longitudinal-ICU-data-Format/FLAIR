@@ -77,6 +77,9 @@ be recovered by subtraction. The cohort itself (`cohort.parquet`) is written to
 | `code_status has records named as comfort care that are not coded AND` | Comfort-measures-only orders are filed under another category, so those patients are not excluded. | Map them to `AND` in the site ETL. |
 | `ValueError: respiratory_support has no tracheostomy column` | The CLIF `tracheostomy` flag is the only way a tracheostomy is identified. The run stops. | Add the column (CLIF 2.1 requires it). |
 | `respiratory_support has Trach Collar rows but the tracheostomy flag is never 1` | Tracheostomy patients cannot be identified and may be counted as extubations. The diagram says so in a footnote. | Fill the `tracheostomy` flag in the site ETL. |
+| `ValueError: assign_split(site='mimic') splits by patient and needs a non-null patient_id ...` | MIMIC is split by patient, and a row has no `patient_id`. The run stops. | Fix the missing `patient_id` in the extract. |
+| `ValueError: assign_split left N rows without a train/test arm` | A row has no encounter id, so it would vanish from the training and test counts. The run stops. | Report it. This points to a bug upstream of the split. |
+| `ValueError: assign_split orders encounters by ... and N encounters have none` | A date-split site has encounters with no date to order them by. The run stops. | Report it. This points to a bug upstream of the split. |
 
 Letter case and surrounding spaces in category values do not matter
 (`expired`, `ICU` and ` AND ` are read as the CLIF values).
