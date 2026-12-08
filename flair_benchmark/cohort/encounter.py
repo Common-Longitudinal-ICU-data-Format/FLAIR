@@ -45,7 +45,7 @@ import polars as pl
 from flair_benchmark.cohort.clif import (
     base_icu_cohort,
     load_hospitalization,
-    warn_non_mcide,
+    norm_category,
 )
 from flair_benchmark.cohort.events import compute_readmission_timing
 from flair_benchmark.cohort.stitch import attach_join_id, load_or_build_encounter_index
@@ -119,7 +119,7 @@ def _encounter_timing(adt: pl.DataFrame) -> pl.DataFrame:
     # Representative hospitalization_id: the real hospitalization that owns the
     # earliest ICU ADT row in the encounter (robust to the std_location merge).
     rep = (
-        adt.filter(pl.col("location_category").str.to_lowercase() == "icu")
+        adt.filter(norm_category("location_category") == "icu")
         .group_by("hospitalization_join_id")
         .agg(
             pl.col("hospitalization_id")
@@ -250,8 +250,6 @@ def build_icu_encounter_cohort(cfg: dict) -> pl.DataFrame:
     # ICU daily grid we prefer the first-ICU owner from the timing step, so drop
     # the admitting-member id before joining timing.
     enc = encounter_attributes(cfg, cohort).drop("hospitalization_id")
-    # Both daily labels match exact CLIF discharge categories.
-    warn_non_mcide(enc, "hospitalization", "discharge_category")
     timing = _encounter_timing(adt)
     enc = enc.join(timing, on="hospitalization_join_id", how="inner").pipe(
         record, "First ICU stay identified", reason=FLOW["x_no_first_icu"])

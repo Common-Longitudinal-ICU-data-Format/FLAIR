@@ -47,7 +47,7 @@ from __future__ import annotations
 
 import polars as pl
 
-from flair_benchmark.cohort.clif import read_flair_config
+from flair_benchmark.cohort.clif import norm_category, read_flair_config
 from flair_benchmark.cohort.encounter import FLOW as ENCOUNTER_FLOW
 from flair_benchmark.cohort.encounter import build_icu_encounter_cohort
 from flair_benchmark.cohort.stitch import assign_split, split_rule
@@ -123,7 +123,7 @@ def build(flair_config: str) -> pl.DataFrame:
 
     df = build_icu_encounter_cohort(cfg)
 
-    disp = pl.col("discharge_category").str.to_lowercase().str.strip_chars()
+    disp = norm_category("discharge_category")
     df = df.with_columns(
         (disp == LTAC_DISCHARGE.lower())
             .fill_null(False)

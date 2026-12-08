@@ -113,14 +113,19 @@ from __future__ import annotations
 
 import polars as pl
 
-from flair_benchmark.cohort.clif import base_icu_cohort, load_respiratory_support, read_flair_config
+from flair_benchmark.cohort.clif import (
+    base_icu_cohort,
+    load_respiratory_support,
+    norm_category,
+    read_flair_config,
+)
 from flair_benchmark.cohort.code_status import (
     flag_comfort_care,
     load_code_status,
     note_code_status_coverage,
 )
 from flair_benchmark.cohort.encounter import as_encounter_keyed, encounter_attributes
-from flair_benchmark.cohort.events import detect_imv_episodes
+from flair_benchmark.cohort.events import detect_imv_episodes, report_t_piece_as_trach_collar
 from flair_benchmark.cohort.stitch import (
     JOIN_ID,
     assign_split,
@@ -234,6 +239,7 @@ def build(flair_config: str) -> pl.DataFrame:
     # a reintubation in the sibling stay simply would not exist.
     hosp_ids = members_of_joins(idx, cohort[JOIN_ID].cast(pl.Utf8).unique().to_list())
     resp = load_respiratory_support(cfg, hospitalization_ids=hosp_ids)
+    report_t_piece_as_trach_collar(resp)
 
     # Encounter grain: relabel respiratory support to the stitched encounter so
     # ventilation episodes (and a reintubation in a later member hospitalization)
@@ -393,7 +399,7 @@ def _drop_trach_closed(first_ext: pl.DataFrame,
         resp.select([
             "hospitalization_id",
             "recorded_dttm",
-            pl.col("device_category").str.to_lowercase().alias("_dev_lc"),
+            norm_category("device_category").alias("_dev_lc"),
             *([pl.col("tracheostomy").cast(pl.Boolean).fill_null(False)]
               if has_trach_col else [pl.lit(False).alias("tracheostomy")]),
         ])

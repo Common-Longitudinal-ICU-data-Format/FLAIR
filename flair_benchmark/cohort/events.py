@@ -25,6 +25,8 @@ from datetime import timedelta
 
 import polars as pl
 
+from flair_benchmark.cohort.clif import norm_category
+
 # ===========================================================================
 # Part 1 — Unplanned ICU readmission timing (from the ADT table)
 #
@@ -160,8 +162,7 @@ def compute_readmission_timing(
     #    "Other" — and the docstring above would be a lie the day a site charts
     #    something outside the mCIDE set.
     adt = adt.with_columns(
-        pl.col("location_category")
-        .str.to_lowercase()
+        norm_category("location_category")
         .replace_strict(LOCATION_MAPPING, default="Other")
         .alias("std_location")
     ).sort(["hospitalization_id", "in_dttm"])
@@ -290,6 +291,40 @@ _EPISODE_COLUMNS = {
 }
 
 
+def report_t_piece_as_trach_collar(resp: pl.DataFrame) -> None:
+    """Warn, and footnote the flow diagram, when T-piece rows are filed as
+    Trach Collar without the tracheostomy flag.
+
+    `detect_imv_episodes` reads device_category "Trach Collar" as a
+    tracheostomy. The CLIF 2.1 mCIDE CSV lists "T-Piece" as an example of Trach
+    Collar, but a T-piece on an endotracheal tube is a spontaneous breathing
+    trial. A site that followed the CSV would have those patients excluded as
+    tracheostomy. (CLIF-MIMIC files T-piece under Other; CLIF 3.0 gives it its
+    own category.) Nothing changes in the cohort here: this only reports it.
+    """
+    import warnings
+
+    if not {"device_name", "device_category"} <= set(resp.columns):
+        return
+    flagged = (pl.col("tracheostomy").cast(pl.Int8, strict=False).fill_null(0) == 1
+               if "tracheostomy" in resp.columns else pl.lit(False))
+    hit = resp.filter(
+        pl.col("device_name").cast(pl.Utf8).str.contains(r"(?i)\bt[- ]?piece")
+        & (norm_category("device_category") == "trach collar")
+        & ~flagged
+    ).height
+    if not hit:
+        return
+    from flair_benchmark.cohort import strobe
+    warnings.warn(
+        "respiratory_support has T-piece rows filed as Trach Collar with "
+        "tracheostomy = 0. They are read as a tracheostomy, so those encounters "
+        "are excluded from the extubation task. Review the device mapping.",
+        stacklevel=2)
+    strobe.note("T-piece records are filed as tracheostomy collar at this site and "
+                "were read as a tracheostomy.")
+
+
 def _empty_episodes_frame(resp: pl.DataFrame) -> pl.DataFrame:
     hid_dtype = resp.schema.get("hospitalization_id", pl.Utf8)
     return pl.DataFrame(schema={"hospitalization_id": hid_dtype, **_EPISODE_COLUMNS})
@@ -323,7 +358,7 @@ def detect_imv_episodes(
     base = resp.select([
         "hospitalization_id",
         "recorded_dttm",
-        pl.col("device_category").str.to_lowercase().alias("_dev_lc"),
+        norm_category("device_category").alias("_dev_lc"),
         *([pl.col("tracheostomy").cast(pl.Boolean).fill_null(False)]
           if has_trach_col else [pl.lit(False).alias("tracheostomy")]),
     ])

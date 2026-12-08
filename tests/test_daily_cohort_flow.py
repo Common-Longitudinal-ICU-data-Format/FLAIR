@@ -36,7 +36,10 @@ CASES = {
 
 
 @pytest.fixture
-def stub_clif(monkeypatch):
+def stub_clif(monkeypatch, request):
+    # `written` rewrites every discharge category (letter case, spaces); the
+    # default leaves CLIF's own spelling.
+    written = getattr(request, "param", lambda value: value)
     ids = list(CASES)
     attrs = pl.DataFrame({
         "hospitalization_join_id": ids,
@@ -44,7 +47,7 @@ def stub_clif(monkeypatch):
         "admission_dttm": [_d(1, 8)] * len(ids),
         "discharge_dttm": [c[2] for c in CASES.values()],
         "death_dttm": [c[3] for c in CASES.values()],
-        "discharge_category": [c[4] for c in CASES.values()],
+        "discharge_category": [written(c[4]) for c in CASES.values()],
         "age_at_admission": [70] * len(ids),
         "sex_category": ["female"] * len(ids),
         "race_category": ["unknown"] * len(ids),
@@ -106,3 +109,16 @@ def test_ltac_outcome_box_shows_deaths_as_a_competing_outcome(stub_clif):
         {"label": "Died in hospital or discharged to hospice", "n_encounters": 2},
         {"label": "Discharged alive, other destination", "n_encounters": 1},
     ]
+
+
+@pytest.mark.parametrize("stub_clif", [str.upper, str.lower, lambda v: f"  {v} "],
+                         indirect=True, ids=["UPPER", "lower", "padded"])
+def test_outcome_labels_ignore_letter_case_and_spaces(stub_clif):
+    """One death, one hospice, one LTAC discharge, however the site writes them."""
+    died, _steps, _outcomes = _build(t1)
+    ltac, _steps, _outcomes = _build(t2)
+    def per_encounter(df, col):
+        return df.group_by("hospitalization_join_id").agg(pl.col(col).max())[col].sum()
+
+    assert per_encounter(died, "label_mortality") == 2      # died_day3 + hospice
+    assert per_encounter(ltac, "label_ltach") == 1          # to_ltach

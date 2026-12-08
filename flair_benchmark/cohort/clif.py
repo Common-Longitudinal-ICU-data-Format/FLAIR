@@ -172,8 +172,24 @@ def _id_filter(column: str, ids: Optional[list[str]]) -> Optional[dict]:
     return {column: list(ids) if ids else [_NO_MATCH_ID]}
 
 
+def norm_category(column: str) -> pl.Expr:
+    """A CLIF category column, trimmed and lowercased, ready to compare.
+
+    CLIF 2.1 writes some values in capitals ("AND", "IMV"), some in title case
+    ("Expired", "Trach Collar") and some in lower case ("icu"), and sites do not
+    always keep that case. Every rule compares through this expression, so
+    "Expired", "expired" and " EXPIRED " are one value. Compare against the
+    lowercased CLIF value: `norm_category("discharge_category") == "expired"`.
+    """
+    return pl.col(column).cast(pl.Utf8).str.strip_chars().str.to_lowercase()
+
+
 def mcide_values(table: str, column: str) -> frozenset[str]:
-    """Permissible values of a CLIF 2.1 category column, from clifpy's schema."""
+    """Permissible values of a CLIF 2.1 category column, from clifpy's schema.
+
+    The same lists as the CSV files under mCIDE/ in the CLIF GitHub repository
+    at tag v2.1.0; tests/test_clif_mcide.py holds a copy and compares.
+    """
     import clifpy
     import yaml
 
@@ -182,20 +198,52 @@ def mcide_values(table: str, column: str) -> frozenset[str]:
     return frozenset(col["permissible_values"])
 
 
-def warn_non_mcide(df: pl.DataFrame, table: str, column: str) -> pl.DataFrame:
-    """Warn when `column` holds values CLIF 2.1 does not define; return df.
+# Values CLIF 3.0.0 (tagged 2026-12-04) introduced or renamed, for the columns the
+# cohort rules read. Only used to recognise a CLIF 3.0 extract and refuse it.
+_CLIF_3_NAMES = {
+    ("hospitalization", "discharge_category"): {
+        "snf", "acute_ip_rehab", "ltach", "acute_care_hosp", "group_home",
+        "chemical_dependency", "ama", "assisted_living", "still_admitted",
+        "mental_health_hosp"},
+    ("code_status", "code_status_category"): {"dnr_or_dni", "dnar_or_dni", "presume_full"},
+    ("adt", "location_category"): {"l_and_d"},
+    ("respiratory_support", "device_category"): {
+        "hfnc", "face_mask", "trach_collar", "t_piece", "nasal_cannula", "blow_by",
+        "room_air"},
+}
 
-    Labels and eligibility match exact CLIF values, so a non-conforming value
-    (say "LTACH" for "Long Term Care Hospital (LTACH)") would silently count as
-    "other". Category names are not PHI, so they are named in the warning.
+
+def check_mcide(df: pl.DataFrame, table: str, column: str) -> pl.DataFrame:
+    """Check a category column against the CLIF 2.1 mCIDE list; return df.
+
+    Letter case and surrounding spaces are ignored, as in every rule
+    (`norm_category`). Three outcomes:
+
+      * every value is a CLIF 2.1 value: silent;
+      * a value is a CLIF 3.0 name ("ltach", "trach_collar"): ValueError. The
+        rules match CLIF 2.1 names, so a 3.0 extract would silently lose
+        outcomes (no LTAC discharge, no tracheostomy);
+      * any other unknown value: a warning that names it. It counts as "other"
+        in every rule. Category names are not PHI.
     """
     import warnings
 
-    found = set(df[column].drop_nulls().unique().to_list())
-    unknown = sorted(found - mcide_values(table, column))
+    if column not in df.columns:
+        return df
+    written = df[column].cast(pl.Utf8).drop_nulls().unique().to_list()
+    allowed = {v.strip().lower() for v in mcide_values(table, column)}
+    # keyed by the normalised value; reported as the site wrote it
+    unknown = {w.strip().lower(): w.strip() for w in written}
+    unknown = {k: w for k, w in unknown.items() if k not in allowed}
+    clif3 = sorted(set(unknown) & _CLIF_3_NAMES.get((table, column), set()))
+    if clif3:
+        raise ValueError(
+            f"{table}.{column} uses CLIF 3 names {clif3}. This benchmark reads "
+            f"CLIF 2.1; build the cohort from a CLIF 2.1 extract.")
     if unknown:
         warnings.warn(f"{table}.{column} has values that are not CLIF 2.1 mCIDE and "
-                      f"will not match any label or rule: {unknown}", stacklevel=2)
+                      f"will not match any label or rule: {sorted(unknown.values())}",
+                      stacklevel=2)
     return df
 
 
@@ -218,9 +266,10 @@ def load_hospitalization(cfg: dict, hospitalization_ids: Optional[list[str]] = N
                          columns: Optional[list[str]] = None) -> pl.DataFrame:
     """clifpy Hospitalization → polars."""
     from clifpy.tables import Hospitalization
-    return _load(Hospitalization, cfg,
-                 filters=_id_filter("hospitalization_id", hospitalization_ids),
-                 columns=columns)
+    df = _load(Hospitalization, cfg,
+               filters=_id_filter("hospitalization_id", hospitalization_ids),
+               columns=columns)
+    return check_mcide(df, "hospitalization", "discharge_category")
 
 
 def load_patient(cfg: dict, patient_ids: Optional[list[str]] = None,
@@ -234,7 +283,8 @@ def load_patient(cfg: dict, patient_ids: Optional[list[str]] = None,
 def load_adt(cfg: dict, hospitalization_ids: Optional[list[str]] = None) -> pl.DataFrame:
     """clifpy Adt → polars."""
     from clifpy.tables import Adt
-    return _load(Adt, cfg, filters=_id_filter("hospitalization_id", hospitalization_ids))
+    df = _load(Adt, cfg, filters=_id_filter("hospitalization_id", hospitalization_ids))
+    return check_mcide(df, "adt", "location_category")
 
 
 def load_respiratory_support(cfg: dict, hospitalization_ids: list[str],
@@ -244,7 +294,8 @@ def load_respiratory_support(cfg: dict, hospitalization_ids: list[str],
     filters: dict = _id_filter("hospitalization_id", hospitalization_ids)
     if device_categories:
         filters["device_category"] = device_categories
-    return _load(RespiratorySupport, cfg, filters=filters)
+    df = _load(RespiratorySupport, cfg, filters=filters)
+    return check_mcide(df, "respiratory_support", "device_category")
 
 
 def load_vitals(cfg: dict, hospitalization_ids: list[str],
@@ -348,7 +399,7 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
     adt = load_adt(cfg)
     record(adt, "All hospital admissions", box="All hospitalizations")
     icu_hosp_ids = (
-        adt.filter(pl.col("location_category").str.to_lowercase() == "icu")
+        adt.filter(norm_category("location_category") == "icu")
         .select("hospitalization_id")
         .unique()["hospitalization_id"]
         .to_list()

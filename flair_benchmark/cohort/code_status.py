@@ -37,6 +37,9 @@ import warnings
 import polars as pl
 
 COMFORT_CARE_CATEGORY = "AND"      # CLIF 2.1 mCIDE: allow natural death
+# code_status_name wording that reads as comfort care. Never used to exclude
+# anyone: only to report records a site filed under another category.
+_COMFORT_NAME = r"(?i)comfort|\bcmo\b|natural death"
 _REQUIRED = ("patient_id", "start_dttm", "code_status_category")
 
 _SCHEMA = {"patient_id": pl.Utf8, "start_dttm": pl.Datetime("us"),
@@ -56,7 +59,7 @@ def load_code_status(cfg: dict, patient_ids: list[str]) -> pl.DataFrame:
     """
     from clifpy.tables import CodeStatus
 
-    from flair_benchmark.cohort.clif import _load
+    from flair_benchmark.cohort.clif import _load, check_mcide
     try:
         raw = _load(CodeStatus, cfg)
     except FileNotFoundError:   # the site has no table; anything else is raised
@@ -70,6 +73,8 @@ def load_code_status(cfg: dict, patient_ids: list[str]) -> pl.DataFrame:
     if missing:
         raise ValueError(f"code_status is not CLIF 2.1: missing {missing} "
                          f"(found {raw.columns}).")
+    check_mcide(raw, "code_status", "code_status_category")
+    _report_comfort_care_outside_AND(raw)
     wanted = {str(p) for p in patient_ids}
     return (
         raw.select([
@@ -79,6 +84,43 @@ def load_code_status(cfg: dict, patient_ids: list[str]) -> pl.DataFrame:
         ])
         .filter(pl.col("patient_id").is_in(wanted) & pl.col("start_dttm").is_not_null())
     )
+
+
+def _is_comfort_care() -> pl.Expr:
+    """code_status_category is CLIF "AND", in any letter case."""
+    from flair_benchmark.cohort.clif import norm_category
+    return (norm_category("code_status_category")
+            == COMFORT_CARE_CATEGORY.lower()).fill_null(False)
+
+
+def _report_comfort_care_outside_AND(raw: pl.DataFrame) -> None:
+    """Warn, and footnote the flow diagram, when records whose code_status_name
+    reads as comfort care are filed under a category other than AND.
+
+    CLIF 2.1 is not consistent here. The data dictionary (clif-icu.com) says a
+    comfort-measures-only order maps to allow natural death; the 2.1 mCIDE CSV
+    lists "Comfort Measures Only" as an example of "Other" (CLIF 3.0 moved it to
+    "and"). The rule stays exact: only AND excludes. This makes the gap visible
+    so the site can remap. Nothing is excluded on the name.
+    """
+    if "code_status_name" not in raw.columns:
+        return
+    filed = (
+        raw.filter(pl.col("code_status_name").cast(pl.Utf8).str.contains(_COMFORT_NAME)
+                   & ~_is_comfort_care())
+        .select(pl.col("code_status_category").cast(pl.Utf8).str.strip_chars()
+                .alias("c"))["c"].drop_nulls().unique().sort().to_list()
+    )
+    if not filed:
+        return
+    from flair_benchmark.cohort import strobe
+    warnings.warn(
+        "code_status has records named as comfort care that are not coded AND "
+        f"(filed under {filed}). They are NOT excluded as comfort care. CLIF maps "
+        "comfort-measures-only orders to AND: remap them in the site ETL.",
+        stacklevel=3)
+    strobe.note("Some code status records named as comfort care are not coded AND "
+                "at this site; those encounters were not excluded.")
 
 
 def flag_comfort_care(df: pl.DataFrame, code_status: pl.DataFrame, *,
@@ -99,8 +141,7 @@ def flag_comfort_care(df: pl.DataFrame, code_status: pl.DataFrame, *,
         .join(cs, on="patient_id", how="inner")
         .filter((pl.col("start_dttm") >= pl.col(since))
                 & (pl.col("start_dttm") <= pl.col(at)))
-        .with_columns((pl.col("code_status_category").str.strip_chars()
-                       == COMFORT_CARE_CATEGORY).fill_null(False).alias("_comfort"))
+        .with_columns(_is_comfort_care().alias("_comfort"))
         # latest entry; on a timestamp tie comfort care sorts last, so it wins
         .sort(["start_dttm", "_comfort"])
         .group_by("_row")

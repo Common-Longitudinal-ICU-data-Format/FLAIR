@@ -15,7 +15,7 @@ Words used in the code, the cohort flow diagrams and the paper. Use these, not s
 | **Ward** | A regular floor bed (CLIF `location_category` = ward). Step-down is not a ward. |
 | **First destination** | The first non-procedure location after the first ICU stay. |
 | **Comfort care** | CLIF 2.1 `code_status_category` = `AND` (allow natural death), exactly. A site's own wording ("comfort measures only", "CMO") is mapped to `AND` by its ETL. DNR and DNI are **not** comfort care. |
-| **mCIDE** | CLIF's minimum Common ICU Data Elements: the fixed list of category values each column may hold. The cohort code matches only these values. |
+| **mCIDE** | CLIF's minimum Common ICU Data Elements: the fixed list of category values each column may hold. The cohort code matches only these values, ignoring letter case and surrounding spaces (`norm_category`). |
 | **Code status in effect** | The latest code status recorded in this hospitalization at or before the prediction time. Missing means full code. |
 | **LTAC** | Long-term acute care hospital. (CLIF's category value is spelled "LTACH"; prose uses LTAC.) |
 | **Exclusion** (`reason`) | A recorded step that removes encounters; one line in the red box of the flow diagram. |

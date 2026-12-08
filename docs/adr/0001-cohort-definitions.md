@@ -95,8 +95,15 @@ training/test boxes. `flair load-task` writes them to `table1.json` and renders
 ## 7. CLIF 2.1 mCIDE conformance
 
 Every category value and column the cohort code matches is a CLIF 2.1 mCIDE
-value. `tests/test_clif_mcide.py` reads the permitted values from the schema
-files shipped with `clifpy` and fails if the code and the standard disagree.
+value. Audited on 2026-12-07 against three sources, which agree on every list:
+
+- the CSV files under `mCIDE/` in the CLIF GitHub repository at tag `v2.1.0`
+  (identical at `v2.1.1`);
+- the CLIF data dictionary 2.1.0 on clif-icu.com;
+- the schema files shipped with `clifpy` 2.1.
+
+`tests/test_clif_mcide.py` holds a copy of the GitHub lists and fails if
+`clifpy`, the copy and the code disagree.
 
 | Rule | CLIF 2.1 table.column | Value(s) matched |
 |---|---|---|
@@ -106,10 +113,41 @@ files shipped with `clifpy` and fails if the code and the standard disagree.
 | Death or hospice | `hospitalization.discharge_category` | `Expired`, `Hospice` |
 | LTAC discharge | `hospitalization.discharge_category` | `Long Term Care Hospital (LTACH)` (exact value; the old regex is gone) |
 | Ventilation | `respiratory_support.device_category`, `.tracheostomy` | `IMV`, `Trach Collar`, tracheostomy = 1 |
-| Lab timing | `labs.lab_result_dttm` | Lab events are timed by the result, never the collection. |
+| Lab timing | `labs.lab_result_dttm` | Lab events are timed by the result ("when the lab results are available"), never the collection. |
 
-A discharge category outside CLIF 2.1 raises a warning that names the value,
-because it would otherwise count silently as "other".
+**Letter case and spaces never change a cohort.** CLIF 2.1 mixes capitals
+(`AND`, `IMV`), title case (`Expired`) and lower case (`icu`), and sites do not
+always keep that case. Every rule compares through one function,
+`norm_category()` in `cohort/clif.py` (trim, then lowercase), so `Expired`,
+`expired` and ` EXPIRED ` are the same value.
+
+**Values CLIF 2.1 does not define.** The loaders run `check_mcide()` on
+`discharge_category`, `location_category`, `device_category` and
+`code_status_category`:
+
+- an unknown value (say `Deceased`) raises a warning that names it; it counts as
+  "other" in every rule;
+- a CLIF 3.0 name stops the build. CLIF 3.0.0 (tagged 2026-12-04) renamed most
+  values to snake_case (`ltach`, `trach_collar`, `l_and_d`). Matching 2.1 names
+  against a 3.0 extract would give zero LTAC discharges and no tracheostomy
+  detection. This benchmark reads CLIF 2.1 until it is moved to 3.0 on purpose.
+
+**Two places where CLIF 2.1 is not consistent with itself.** The rules stay
+exact; each case is reported by a warning and a footnote on the flow diagram,
+and nothing is excluded on a free-text name.
+
+1. *Comfort measures only.* The data dictionary says a comfort-measures-only
+   order maps to allow natural death (`AND`), and CLIF-MIMIC does that. The 2.1
+   CSV lists "Comfort Measures Only" as an example of `Other` (CLIF 3.0 moved it
+   to `and`). A site that followed the CSV keeps those patients in the cohort.
+   Reported when `code_status_name` reads as comfort care and the category is
+   not `AND`.
+2. *T-piece.* The 2.1 CSV lists "T-Piece" as an example of `Trach Collar`. The
+   extubation task reads `Trach Collar` as a tracheostomy, but a T-piece on an
+   endotracheal tube is a breathing trial. CLIF-MIMIC files T-piece under
+   `Other`; CLIF 3.0 gives it its own category. Reported when a `Trach Collar`
+   row is named T-piece and `tracheostomy` = 0. Whether to stop reading those
+   rows as a tracheostomy is an open decision.
 
 ## 8. Decisions taken on 2026-12-07 after review
 
@@ -124,6 +162,9 @@ because it would otherwise count silently as "other".
   recovered by subtraction. This is accepted.
 
 ## Open
+
+- **T-piece rows filed as `Trach Collar`** (section 7): keep reading them as a
+  tracheostomy, or rely on the `tracheostomy` flag for those rows.
 
 - **The prediction-time cut is not forced on submissions** (see section 5,
   "Known gap").
