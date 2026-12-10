@@ -13,13 +13,13 @@ flair list-tasks
 | task | class | temporal pattern | prediction unit | type | threshold (dir) | clinical action |
 |---|---|---|---|---|---|---|
 | `icu_daily_mortality` | outcome | continuous | one-per-window (daily 07:00) | binary | 0.50 (above) | order a palliative care consult |
-| `icu_daily_ltach` | outcome | continuous | one-per-window (daily 07:00) | binary | 0.50 (above) | perform early tracheostomy |
+| `icu_daily_ltach` | outcome | continuous | one-per-window (daily 07:00) | binary | 0.50 (above) | LTAC transfer planning |
 | `extubation_failure_24h` | intervention | episode | one-per-stay | binary | 0.10 (**below**) | extubate; otherwise keep the patient intubated |
 | `icu_readmission` | outcome | episode | one-per-stay | binary | 0.20 (above) | keep in ICU |
 
 The **report mode** follows from the temporal pattern: episode tasks → `episodic`;
-continuous tasks (T1, T2) → `continuous`, which emits `landmark.json` (four pooled
-numbers over `META['landmark_horizon']` forward landmarks — 30 days for T1/T2) and
+continuous tasks (T1, T2) → `continuous`, which emits `landmark.json` (pooled
+discrimination and calibration numbers over `META['landmark_horizon']` forward landmarks — 30 days for T1/T2) and
 `hospitalization_level.json`. See [reports.md](reports.md).
 
 > The threshold, direction, and report mode for every task are declared inline in that
@@ -29,52 +29,51 @@ numbers over `META['landmark_horizon']` forward landmarks — 30 days for T1/T2)
 ## Loading a task → cohort
 
 ```bash
-flair load-task icu_daily_mortality \
-  --clif-config clif_config.json \
-  --out cohort.parquet \
-  [--train-end YYYY-MM-DD] [--test-start YYYY-MM-DD]
+flair load-task icu_daily_mortality --flair-config flair_config.yaml
+flair load-task icu_daily_mortality icu_readmission --flair-config flair_config.yaml
+flair load-task --all --flair-config flair_config.yaml
 ```
 
-This runs the task's `build()` and writes:
-- `cohort.parquet` — the cohort (one row per `prediction_id`)
-- `cohort.table1.json` — cohort characteristics (auto-generated alongside)
+This runs each task's `build()` and writes two site-prefixed folders under the config's
+`output_directory`
+(the same convention as flair_baseline; only the non-PHI one leaves the site):
+- `<site>_flair_phi/<task>/cohort.parquet` — the cohort (one row per `prediction_id`)
+- `<site>_flair_non_phi_for_upload/<task>/table1.json` — cohort characteristics (`age_at_admission` statistics are computed on ages capped at 89, and age publishes no min/max); its `attrition` key is the STROBE flow (counts after each inclusion/exclusion step, cells < 10 suppressed), and `metadata` carries `cohort_sha256`, `train_cohort_sha256`, `test_cohort_sha256` — SHA-256 over `hospitalization_join_id, prediction_dttm, label, split`, rows sorted by `(hospitalization_join_id, prediction_dttm)`, values as strings — plus `clifpy_version` / `polars_version` and `task_script_sha256` (task source + META policy + all of `constants.py`: benchmark window, stitch gap, ...)
+- `<site>_flair_non_phi_for_upload/<task>/strobe.pdf`, `strobe.svg`, `strobe.png`, `strobe_attrition.png` — flow diagram (from Table 1's `flow`) and attrition chart (from its `attrition`)
+- `snapshot_path` (template default `<site>_flair_v0.0.1/`) — the site **snapshot** (frozen encounter IDs + `hashes.json` reference hashes). Created by a run with `use_snapshot: no` (the run stops if a snapshot already exists there; FLAIR never deletes one); set `use_snapshot: yes` on every later run so all models are tested on the same cohort, and keep it (as PHI). Several tasks in one call build the snapshot once and record every task's reference hashes. Table 1's `metadata.snapshot` records the audit. See [snapshot.md](snapshot.md).
 
 ### The train/test split
 
-Dealt in `cohort/stitch.py::assign_split`, always at **stitched-encounter grain**
-(`hospitalization_join_id`) — one encounter is never torn across the two arms.
-Three regimes, in priority order:
+Made in `cohort/stitch.py::assign_split`: always **75% train / 25% test**, and one
+stitched encounter (`hospitalization_join_id`) is never torn across the two arms.
+There are no split options. The site picks the rule:
 
-| given | site | deal |
-|---|---|---|
-| `--train-end` + `--test-start` | any | date cutoff on the encounter's earliest timestamp; rows between the two dates get `split = null` and are dropped |
-| neither | `mimic` | deterministic **random** 75/25 (sha256 of the encounter id) — MIMIC's dates are de-identified/shifted, so temporal order means nothing |
-| neither | anything else | **temporal** 75/25 — encounters ordered by earliest timestamp, oldest 75% train, newest 25% test |
+| site | rule |
+|---|---|
+| `mimic` | at random **by patient** (sha256 of `patient_id`). No patient is in both arms. MIMIC's dates are shifted, so calendar order means nothing. Identical wherever it runs. A blank `patient_id` stops the run. |
+| anything else | **by date**: encounters ordered by their earliest timestamp, oldest 75% train, newest 25% test. A patient can be in both arms, and the flow diagram reports how many. |
 
-At every site except `mimic` the global `DATA_CUTOFF` (`constants.py`) is applied
-*before* any of the three regimes, so partially-ETL'd current-year data never
-enters the cohort. It is skipped for `mimic`, whose shifted dates would make a
-real-date cap empty the cohort.
+At every site except `mimic` the global benchmark window (`BENCHMARK_WINDOW_START` /
+`BENCHMARK_WINDOW_END` in `constants.py`, 2017-12-31 – 2025-12-31) is applied first,
+in `base_icu_cohort`: a stitched encounter is kept only if every member admission and
+discharge falls inside it, so no encounter straddles either edge and partially-ETL'd
+current-year data never enters the cohort. It is skipped for `mimic`, whose shifted
+dates would make a real-date window empty the cohort.
 
-The encounter grain is what keeps the two arms separated in calendar time. A
-patient is unbounded in time — one first seen in 2018 and readmitted in 2025 would
-drag their 2025 rows into train with them — so dealing at patient grain leaves
-train running to the end of the data no matter where the boundary sits. The
-accepted price is that ~0.4% of patients have encounters on both sides and appear
-in both arms.
+An encounter spans days to weeks, so the temporal arms are separated in calendar
+time. A patient with several encounters can appear in both arms; that is the
+accepted cost of a test set that is genuinely later than training.
 
-Expect a small overlap even on a correct split: a stay open across the boundary
-belongs wholly to one arm, so its later rows land past `test_start` legitimately.
-Days to a few weeks is normal; **months means the deal was wrong**.
-`cohort.table1.json` publishes `temporal_overlap` (`overlap_days`,
+Expect a small overlap even on a correct split: a stay open across the split boundary
+belongs wholly to one arm, so its later rows land past the start of test legitimately.
+Days to a few weeks is normal; **months means the split was wrong**.
+`table1.json` publishes `temporal_overlap` (`overlap_days`,
 `train_rows_after_test_start`, `train_frac_after_test_start`) so this is checkable
 without touching PHI, and `flair build-report` warns past 60 days.
 
-> **`SPLIT_VERSION`** (`constants.py`) numbers the deal, and is folded into every
-> task's audit digest — `stitch.py` is shared code that a hash over the task file
-> alone would miss. A model trained under one version and scored under another is
-> being evaluated on stays it trained on; the moving digest is the signal to
-> re-score. Current version: **3**.
+> A stitched encounter (`hospitalization_join_id`) always lands whole in one arm.
+> `assign_split` raises on a cohort without the join id, on a MIMIC row without a
+> `patient_id`, and on any row it could not place in an arm.
 
 ### The cohort contract
 
@@ -84,35 +83,39 @@ Every cohort carries a fixed set of columns (`flair_benchmark/tasks/_finalize.py
 |---|---|
 | `hospitalization_id` | raw hospitalization key |
 | `hospitalization_join_id` | **stitched-encounter (stay) key** |
-| `prediction_dttm` | when the prediction is made |
-| `feature_cutoff_dttm` | the last instant whose data may be used. Defaults to `prediction_dttm`; set **earlier** by a task whose prediction timestamp would itself leak the outcome |
+| `prediction_dttm` | the prediction time **and** the only data boundary: data at or before it may be used, nothing after it. A task whose natural event time would leak the outcome moves `prediction_dttm` itself earlier |
 | `<label_column>` | the task label (e.g. `label_mortality`) |
 | `split` | `train` / `test` |
 | `age_at_admission`, `sex_category`, `race_category`, `ethnicity_category` | demographics (drive fairness) |
 | `window_number` | 1-based k-th prediction per stay (always `1` for one-per-stay) |
 | `prediction_id` | auditable per-row key |
 
+The daily tasks also carry `window_end_dttm`, an **evaluation-only** column: when the
+stay's prediction window ends. The continuous report uses it for the peak-score lead rule
+(see [reports.md](reports.md)); it is not a feature.
+
 `prediction_id = {hospitalization_join_id}-{hospitalization_id}-{patient_id}-{window_number}` —
 all four segments always present, so any prediction row traces back to its stitched stay,
 the specific hospitalization, the patient, and the window.
 
-> **Leakage rule.** A row may use **all** data with `time ≤ feature_cutoff_dttm` and
+> **Leakage rule.** A row may use **all** data with `time ≤ prediction_dttm` and
 > **nothing** after it. Every `build()` respects this, `fe-meds` enforces it, and any
 > direct extraction you write must enforce it too.
 
-The cutoff travels as a *timestamp*, not a flag, and that is deliberate: `flair
-fe-meds --task` takes a **cohort parquet path** and never imports the task module,
-so a per-task rule expressed any other way would silently fall back to the default.
+The boundary travels as a *timestamp* on every row, not a flag, and that is deliberate:
+`flair fe-meds --task` takes a **cohort parquet path** and never imports the task module,
+so a per-task rule expressed any other way would silently fall back to a default.
 Carrying a value instead means `features/extractors.py` keeps a single comparison
-(`time <= end_time`) and is correct without knowing that per-task strictness exists —
-and it means the rule is legible to code FLAIR never wrote. A cohort predating the
-column is rejected loudly by `features/_scope.py` rather than defaulted.
+(`time <= end_time`) and is correct without knowing any per-task rule — and it means the
+rule is legible to code FLAIR never wrote. A cohort without `prediction_dttm` is rejected
+loudly by `features/_scope.py`.
 
-No shipped task currently sets it away from `prediction_dttm`.
-`extubation_failure_24h` used to — its anchor is the first non-IMV
-respiratory-support row, the row that *announces* the extubation — but it now moves
-the **prediction** instead: `prediction_dttm = extubation_dttm − 30 min`, and the
-cutoff sits on it. The 30-min lead is the leakage guard and also makes the row a
+There is no separate cutoff column. A task whose natural event time would leak the
+outcome moves the prediction time itself:
+`extubation_failure_24h` anchors on the first respiratory-support row with a named
+off-ventilator device (not `Other`, not `Trach Collar`) —
+the row that *announces* the extubation — and sets `prediction_dttm = extubation_dttm − 5 min`,
+so the data boundary sits 5 min before it. The 5-min lead is the leakage guard and also makes the row a
 real decision (the tube is still in when the model is asked). The label window is
 still measured from `extubation_dttm`, which the cohort carries alongside it, so
 "failure within 24h" keeps its usual meaning.
@@ -163,25 +166,31 @@ Plus the descriptive fields: `name` (must equal the module filename),
 `window_unit` (continuous / one-per-window tasks only), `cohort_description`, `inclusion_criteria`, `exclusion_criteria`,
 `evaluation_metrics`.
 
+Two optional fields feed the cohort flow diagram and the leakage guard:
+
+- `flow_title`: the title printed on the task's flow diagram. Without it the
+  diagram uses `display_name`.
+- `secondary_label_columns`: names the other outcome columns the cohort carries,
+  such as `label_icu_readmission`. It is there for the reader. `model_inputs()`
+  removes every `label_*` column whether or not it is listed here.
+
+The diagram's box and exclusion wording lives in each task's `FLOW` dict, and each
+step is recorded with `strobe.record(df, step, reason=..., box=...)`. See
+[docs/consort/README.md](../consort/README.md).
+
 ### `build()` — signature & contract
 
 ```python
-def build(clif_config: str, train_end: str | None,
-          test_start: str | None) -> pl.DataFrame:
+def build(flair_config: str) -> pl.DataFrame:   # path to flair_config.yaml
     ...
     return finalize_cohort(df, OUTPUT_COLS, META)
 ```
 
 It must **end with `finalize_cohort(df, OUTPUT_COLS, META)`** (`tasks/_finalize.py`), which
 selects your `OUTPUT_COLS` and stamps on `window_number` + `prediction_id`. Typical body:
-read config → build base cohort (helpers in `flair_benchmark/cohort/encounter.py`) → engineer the
-label → `assign_split(...)` → drop the unsplit rows
-(`df.filter(pl.col("split").is_not_null())`) → `finalize_cohort(...)`.
-
-`finalize_cohort` does **not** drop rows whose `split` came back null — the
-explicit `--train-end` / `--test-start` regime leaves the rows between the two
-dates unassigned, and every shipped task filters them itself. Skip that line and
-they reach the cohort parquet with a null split.
+read config (`read_flair_config(flair_config)`) → build base cohort (helpers in `flair_benchmark/cohort/encounter.py`) → engineer the
+label → `assign_split(df, cfg["site"], admission_col="prediction_dttm")` →
+`finalize_cohort(...)`. Every row gets `train` or `test`.
 
 ### Author decision checklist
 
@@ -189,13 +198,13 @@ they reach the cohort parquet with a null split.
 2. **Label anchor** — what clinical event defines the positive label?
 3. **Prediction timing** — one-per-stay (episode) or one-per-window (continuous)?
 4. **Threshold + direction** — at what risk do you act, and above or below? The
-   threshold is not a cutoff; it is the exchange rate between the harm of acting
+   threshold is not a boundary; it is the exchange rate between the harm of acting
    unnecessarily and the harm of the event (`t/(1-t)`). Name the action first — get
    that wrong and the threshold encodes the wrong trade.
-5. **`prediction_dttm`** — when the prediction is made.
-6. **`feature_cutoff_dttm`** — does your `prediction_dttm` row *itself* leak the
-   outcome? If the anchor is the event (an extubation, a transfer, a procedure),
-   set the cutoff strictly earlier. Otherwise leave it to default.
+5. **`prediction_dttm`** — when the prediction is made. It is also the data boundary,
+   so ask: does a row at this time *itself* leak the outcome? If the anchor is the
+   event (an extubation, a transfer, a procedure), move `prediction_dttm` strictly
+   earlier.
 
 ### Templates to copy
 

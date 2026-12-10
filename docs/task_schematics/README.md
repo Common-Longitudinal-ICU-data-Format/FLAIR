@@ -19,7 +19,7 @@ on first view. No build step.
 | T1 ICU Daily In-Hospital Mortality (7AM) | [`icu_daily_mortality.html`](icu_daily_mortality.html) | one-per-window (daily) | `label_mortality` |
 | T2 ICU Daily LTACH Discharge (7AM) | [`icu_daily_ltach.html`](icu_daily_ltach.html) | one-per-window (daily) | `label_ltach` |
 | T3 Extubation Failure within 24h | [`extubation_failure_24h.html`](extubation_failure_24h.html) | one-per-stay | `label_extubation_failure_24h` |
-| T5 Unplanned ICU Readmission | [`icu_readmission.html`](icu_readmission.html) | one-per-stay | `label_icu_readmission` |
+| T5 ICU readmission or death after ward transfer | [`icu_readmission.html`](icu_readmission.html) | one-per-stay | `label_icu_readmission_or_death` |
 
 `references.html` renders the shared bibliography; `references.bib` remains the
 BibTeX source of record. `flair.css` is the shared stylesheet.
@@ -39,7 +39,7 @@ These schematics mirror the constants and predicates in
 
 - **Stitched-encounter grain (all tasks).** Every task operates on
   `hospitalization_join_id`: member hospitalizations within
-  `stitch_time_interval_hours` (default 6h) are folded to one encounter, with
+  6 h (fixed, `constants.STITCH_TIME_INTERVAL_HOURS`) are folded to one encounter, with
   anchors taken as min/max over members. Read each schematic's per-hospitalization
   `H_i` as the stitched encounter.
 - **Constants** such as `HORIZON_HOURS`,

@@ -17,7 +17,7 @@ from flair_benchmark.cohort.events import (
     compute_readmission_timing,
     detect_imv_episodes,
 )
-from flair_benchmark.cohort.stitch import _split_cutoff, assign_split
+from flair_benchmark.cohort.stitch import _split_boundary, assign_split
 from flair_benchmark.meds_etl._emit import emit_events
 from flair_benchmark.report._stats import suppress_confusion
 
@@ -47,7 +47,7 @@ def _emit_one(patient_ids: list[str], hosp_ids: list[str]) -> pl.DataFrame:
 
 
 def test_alphanumeric_ids_are_not_dropped():
-    """The whole table used to vanish at any site with non-numeric ids."""
+    """Non-numeric ids ('P101', 'HOSP_1') are kept, not dropped."""
     out = _emit_one(["P101", "P102"], ["HOSP_1", "HOSP_2"])
     assert out.height == 2
     assert out["subject_id"].to_list() == ["P101", "P102"]
@@ -223,7 +223,7 @@ def test_trach_and_imv_on_the_same_row_emits_a_sentinel():
         "tracheostomy": [True, True],
     })
     out = detect_imv_episodes(resp)
-    assert out.height == 1                       # used to return zero rows
+    assert out.height == 1
     assert out["is_pre_existing_trach"].to_list() == [True]
     assert out["episode_index"].to_list() == [0]  # the sentinel
 
@@ -281,14 +281,10 @@ def _two_encounters_per_patient(n_patients: int = 40) -> pl.DataFrame:
 
 
 def test_split_is_decided_per_encounter():
-    """No stitched encounter is torn across train and test — the invariant that holds.
-
-    SPLIT_VERSION 2 dealt at patient grain instead. That guaranteed more (a patient
-    never spanned arms) but destroyed the calendar separation, because a patient is
-    unbounded in time: one first seen years before the boundary carries all their
-    later encounters into train with them. See assign_split.
+    """No stitched encounter is torn across train and test; a patient's separate
+    encounters may land in different arms. See assign_split.
     """
-    out = assign_split(_two_encounters_per_patient(), "mimic", None, None)
+    out = assign_split(_two_encounters_per_patient(), "mimic")
 
     per_encounter = out.group_by("hospitalization_join_id").agg(
         pl.col("split").n_unique().alias("n_splits"))
@@ -296,15 +292,38 @@ def test_split_is_decided_per_encounter():
     assert set(out["split"].to_list()) == {"train", "test"}
 
 
-def test_a_patient_may_span_both_arms_at_encounter_grain():
-    """The accepted price of the temporal cut, pinned so it is never a surprise.
+def test_mimic_split_never_puts_one_patient_in_both_arms():
+    """MIMIC is split at random, so a patient's LATER admission could otherwise
+    sit in training while an EARLIER one is in test: the model would learn from
+    that patient's future (Saeb 2017, record-wise vs subject-wise splits).
+    Every encounter of a patient goes to the arm of a hash of patient_id."""
+    out = assign_split(_two_encounters_per_patient(), "mimic")
 
-    Encounters a year apart land on opposite sides of the boundary, so a returning
-    patient appears in both arms. Measured at ~0.4% of patients on the real MIMIC
-    mortality cohort. If this ever needs to be zero, drop test encounters whose
-    patient_id also appears in train — do NOT go back to patient-grain dealing.
-    """
-    out = assign_split(_two_encounters_per_patient(), "mimic", None, None)
+    per_patient = out.group_by("patient_id").agg(
+        pl.col("split").n_unique().alias("n_splits"))
+    assert per_patient["n_splits"].max() == 1
+    assert set(out["split"].to_list()) == {"train", "test"}
+
+
+def test_mimic_split_refuses_a_cohort_without_patient_ids():
+    """Falling back to the encounter would quietly bring back the leak the
+    patient-level split exists to remove, so a MIMIC cohort with no patient_id
+    column, or with a blank one, stops the build."""
+    df = _two_encounters_per_patient()
+    with pytest.raises(ValueError, match="patient_id"):
+        assign_split(df.drop("patient_id"), "mimic")
+    blank = df.with_columns(
+        pl.when(pl.col("patient_id") == "P0").then(None)
+        .otherwise(pl.col("patient_id")).alias("patient_id"))
+    with pytest.raises(ValueError, match="patient_id"):
+        assign_split(blank, "mimic")
+
+
+def test_temporal_split_keeps_returning_patients_in_both_arms():
+    """Non-MIMIC sites split by date. A patient seen in training who returns
+    after the cut is scored with past data only — that is deployment, not
+    leakage — so the temporal split stays encounter-grain."""
+    out = assign_split(_two_encounters_per_patient(), "external")
 
     per_patient = out.group_by("patient_id").agg(
         pl.col("split").n_unique().alias("n_splits"))
@@ -322,32 +341,78 @@ def test_temporal_regime_keeps_train_behind_test():
         "hospitalization_join_id": [f"E{i}" for i in range(40)],
         "admission_dttm": [T0 + timedelta(days=i) for i in range(40)],
     })
-    out = assign_split(cohort, "external", None, None)
+    out = assign_split(cohort, "external")
 
     train_max = out.filter(pl.col("split") == "train")["admission_dttm"].max()
     test_min = out.filter(pl.col("split") == "test")["admission_dttm"].min()
     assert train_max < test_min
 
 
-def test_split_works_without_a_patient_id_column():
+def test_temporal_split_works_without_a_patient_id_column():
+    """Only the MIMIC (random) split needs patient_id; the temporal one does not."""
     cohort = pl.DataFrame({
         "hospitalization_join_id": [f"E{i}" for i in range(40)],
         "admission_dttm": [T0 + timedelta(days=i) for i in range(40)],
     })
-    out = assign_split(cohort, "mimic", None, None)
+    out = assign_split(cohort, "external")
     assert set(out["split"].to_list()) == {"train", "test"}
 
 
 @pytest.mark.parametrize("n,expected", [(1, 1), (2, 1), (3, 2), (4, 3), (100, 75)])
-def test_split_cutoff_never_empties_an_arm(n, expected):
+def test_split_boundary_never_empties_an_arm(n, expected):
     """int(n * 0.75) was 0 for n == 1: a single-block cohort got no train rows."""
-    assert _split_cutoff(n, 0.75) == expected
+    assert _split_boundary(n, 0.75) == expected
 
 
 def test_two_block_cohort_carries_both_arms():
     cohort = pl.DataFrame({
         "hospitalization_join_id": ["A", "B"],
+        "patient_id": ["pA", "pB"],
         "admission_dttm": [T0, T0 + timedelta(days=1)],
     })
-    out = assign_split(cohort, "mimic", None, None)
+    out = assign_split(cohort, "mimic")
     assert set(out["split"].to_list()) == {"train", "test"}
+
+
+def test_split_requires_encounter_key():
+    """The split is always per stitched encounter; there is no patient/per-row fallback."""
+    cohort = pl.DataFrame({
+        "patient_id": [f"P{i}" for i in range(10)],
+        "admission_dttm": [T0 + timedelta(days=i) for i in range(10)],
+    })
+    with pytest.raises(ValueError, match="hospitalization_join_id"):
+        assign_split(cohort, "mimic")
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_mimic_split_refuses_an_empty_patient_id(blank):
+    """An empty string is not a patient. Hashing it would put every unidentified
+    patient in one group and call that a patient-level split."""
+    df = _two_encounters_per_patient().with_columns(
+        pl.when(pl.col("patient_id") == "P0").then(pl.lit(blank))
+        .otherwise(pl.col("patient_id")).alias("patient_id"))
+    with pytest.raises(ValueError, match="patient_id"):
+        assign_split(df, "mimic")
+
+
+
+def test_split_refuses_a_row_without_an_encounter_id():
+    """A row whose encounter id is null gets no arm. It must stop the build,
+    not vanish from the training and test counts."""
+    cohort = pl.DataFrame({
+        "hospitalization_join_id": [f"E{i}" for i in range(9)] + [None],
+        "admission_dttm": [T0 + timedelta(days=i) for i in range(10)],
+    })
+    with pytest.raises(ValueError, match="without a train/test arm"):
+        assign_split(cohort, "external")
+
+
+def test_date_split_refuses_an_encounter_without_an_admission_date():
+    """Sorting puts a missing date first, so the encounter would land in
+    training by accident. The date split has no order for it, so it stops."""
+    cohort = pl.DataFrame({
+        "hospitalization_join_id": [f"E{i}" for i in range(10)],
+        "admission_dttm": [None] + [T0 + timedelta(days=i) for i in range(1, 10)],
+    })
+    with pytest.raises(ValueError, match="admission_dttm"):
+        assign_split(cohort, "external")

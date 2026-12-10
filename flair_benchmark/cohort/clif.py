@@ -8,7 +8,7 @@ pandas-to-polars conversion happen in exactly one place.
 Each task script imports the small subset it needs:
 
     from flair_benchmark.cohort.clif import (
-        read_clif_config, base_icu_cohort,
+        read_flair_config, base_icu_cohort,
         load_hospitalization, load_adt, load_patient,
         load_respiratory_support, load_vitals, load_labs,
         load_medication_admin_intermittent,
@@ -20,56 +20,117 @@ Note that clifpy returns tz-aware datetimes typed to cfg["timezone"]; `pd_to_pl`
 strips the timezone so every downstream comparison is on naive local wall-clock
 time. Mixing a tz-aware timestamp into a cohort built here will raise.
 
-Depends on: clifpy, polars.
+Depends on: clifpy, polars, constants.py (benchmark window).
 Used by: cohort/stitch.py, cohort/encounter.py, cohort/table1.py, every task,
          features/_config.py.
 """
 
 from __future__ import annotations
 
-import json
+import re
+from pathlib import Path
 from typing import Optional
 
 import polars as pl
 
+from flair_benchmark.constants import (
+    BENCHMARK_WINDOW_END,
+    BENCHMARK_WINDOW_START,
+    STITCH_TIME_INTERVAL_HOURS,
+)
 
-def read_clif_config(path: str) -> dict:
-    """Parse a clif_config.json file.
 
-    Required keys: site, data_directory, filetype, timezone.
-    Optional keys:
-      stitch_time_interval_hours  gap (h) for encounter stitching (default 6)
-      cache_directory             where the encounter index parquet is cached
-                                  (default ./output/_flair_cache)
+def in_benchmark_window(members: pl.DataFrame) -> list:
+    """Join ids whose every member admission_dttm / discharge_dttm lies inside
+    [BENCHMARK_WINDOW_START, BENCHMARK_WINDOW_END] (inclusive dates).
+
+    `members`: one row per hospitalization with hospitalization_join_id,
+    admission_dttm, discharge_dttm. A null date can't be proven inside, so it
+    disqualifies its encounter.
     """
+    adm, dis = pl.col("admission_dttm"), pl.col("discharge_dttm")
+    return (
+        members.group_by("hospitalization_join_id")
+        .agg(adm.is_null().any().alias("_null_adm"), dis.is_null().any().alias("_null_dis"),
+             adm.min().dt.date().alias("_first"), dis.max().dt.date().alias("_last"))
+        .filter(~pl.col("_null_adm") & ~pl.col("_null_dis")
+                & (pl.col("_first") >= BENCHMARK_WINDOW_START)
+                & (pl.col("_last") <= BENCHMARK_WINDOW_END))
+        ["hospitalization_join_id"].to_list()
+    )
+
+
+def site_slug(site: str) -> str:
+    """Filesystem-safe site name: lowercase, runs of non-alphanumerics -> '_'."""
+    return re.sub(r"[^a-z0-9]+", "_", site.strip().lower()).strip("_")
+
+
+CONFIG_KEYS = ("site", "data_directory", "filetype", "timezone",
+               "output_directory", "use_snapshot", "snapshot_path")
+
+
+def read_flair_config(path: str) -> dict:
+    """Parse a flair_config.yaml file (create one with `flair init-config`).
+
+    Required keys (all of them, no defaults):
+      site              site name; 'mimic' for MIMIC-IV
+      data_directory    folder holding the CLIF table files
+      filetype          parquet | csv
+      timezone          site IANA timezone, e.g. US/Eastern
+      output_directory  root for <site>_flair_phi/ and <site>_flair_non_phi_for_upload/
+      use_snapshot      yes = reuse the snapshot at snapshot_path (must exist);
+                        no  = create a new one there (stops if one already exists)
+      snapshot_path     snapshot folder (frozen encounter IDs + reference hashes);
+                        may live anywhere at the site, not only inside the project
+    Relative paths are taken relative to the directory the command runs from.
+    """
+    import yaml
+
+    if str(path).lower().endswith(".json"):
+        raise ValueError(
+            f"{path!r} is a JSON config. FLAIR now reads a YAML flair_config: "
+            f"run `flair init-config` and copy site/data_directory/filetype/"
+            f"timezone into the generated flair_config.yaml.")
     with open(path) as f:
-        cfg = json.load(f)
-    if not cfg.get("site"):
-        # Fail loudly: two behaviors key on the exact site string — the
-        # DATA_CUTOFF year filter is SKIPPED only for site == "mimic"
-        # (de-identified/shifted dates), and the no-dates split regime is
-        # MIMIC-keyed. A defaulted "unknown" site would silently apply the real
-        # date cutoff to MIMIC's shifted dates and empty the whole cohort.
+        cfg = yaml.safe_load(f) or {}
+    if not isinstance(cfg, dict):
+        raise ValueError(f"flair config {path!r} must be a YAML mapping of key: value.")
+    if "stitch_time_interval_hours" in cfg:
+        # Removed key: the gap is fixed so every site stitches the same encounters.
+        # Ignoring it silently would let a site believe its value was applied.
         raise ValueError(
-            f"clif config {path!r} is missing required key 'site'. Set it to "
-            f"your site name (use 'mimic' for MIMIC-IV — it controls the "
-            f"date-cutoff exemption and the random-split regime).")
-    if not cfg.get("timezone"):
-        # No default: a silently assumed zone shifts every timestamp at any site
-        # that isn't in it, and the 07:00 daily prediction time with them.
+            f"flair config {path!r} sets 'stitch_time_interval_hours', which is no "
+            f"longer configurable: stitching is fixed at "
+            f"{STITCH_TIME_INTERVAL_HOURS}h (constants.STITCH_TIME_INTERVAL_HOURS). "
+            f"Delete the key.")
+    if "cache_directory" in cfg:
         raise ValueError(
-            f"clif config {path!r} is missing required key 'timezone'. Set it to "
-            f"your site's IANA timezone, e.g. \"US/Eastern\" or \"America/Chicago\".")
-    out = {
-        "site": cfg["site"],
-        "data_directory": cfg["data_directory"],
-        "filetype": cfg["filetype"],
-        "timezone": cfg["timezone"],
-        "stitch_time_interval_hours": cfg.get("stitch_time_interval_hours", 6),
+            f"flair config {path!r} sets 'cache_directory', which was removed: the "
+            f"encounter IDs live in the snapshot folder set by 'snapshot_path'. "
+            f"Delete the key.")
+    missing = [k for k in CONFIG_KEYS if cfg.get(k) is None or cfg.get(k) == ""]
+    if missing:
+        # Fail loudly. 'site' matters most: the benchmark-window filter is SKIPPED
+        # only for site == "mimic" and the split regime is MIMIC-keyed, so a
+        # defaulted site would silently empty a MIMIC cohort. 'timezone' has no
+        # default because an assumed zone shifts every timestamp (and the 07:00
+        # daily prediction time) at any site outside it.
+        raise ValueError(
+            f"flair config {path!r} is missing required key(s): {', '.join(missing)}. "
+            f"Every key in the `flair init-config` template is required.")
+    if not isinstance(cfg["use_snapshot"], bool):
+        raise ValueError(
+            f"flair config {path!r}: 'use_snapshot' must be yes or no, got "
+            f"{cfg['use_snapshot']!r}.")
+    return {
+        "site": str(cfg["site"]),
+        "data_directory": str(cfg["data_directory"]),
+        "filetype": str(cfg["filetype"]),
+        "timezone": str(cfg["timezone"]),
+        "output_directory": str(cfg["output_directory"]),
+        "use_snapshot": cfg["use_snapshot"],
+        "snapshot_path": str(cfg["snapshot_path"]),
     }
-    if cfg.get("cache_directory"):
-        out["cache_directory"] = cfg["cache_directory"]
-    return out
 
 
 def pd_to_pl(pdf) -> pl.DataFrame:
@@ -111,6 +172,80 @@ def _id_filter(column: str, ids: Optional[list[str]]) -> Optional[dict]:
     return {column: list(ids) if ids else [_NO_MATCH_ID]}
 
 
+def norm_category(column: str) -> pl.Expr:
+    """A CLIF category column, trimmed and lowercased, ready to compare.
+
+    CLIF 2.1 writes some values in capitals ("AND", "IMV"), some in title case
+    ("Expired", "Trach Collar") and some in lower case ("icu"), and sites do not
+    always keep that case. Every rule compares through this expression, so
+    "Expired", "expired" and " EXPIRED " are one value. Compare against the
+    lowercased CLIF value: `norm_category("discharge_category") == "expired"`.
+    """
+    return pl.col(column).cast(pl.Utf8).str.strip_chars().str.to_lowercase()
+
+
+def mcide_values(table: str, column: str) -> frozenset[str]:
+    """Permissible values of a CLIF 2.1 category column, from clifpy's schema.
+
+    The same lists as the CSV files under mCIDE/ in the CLIF GitHub repository
+    at tag v2.1.0; tests/test_clif_mcide.py holds a copy and compares.
+    """
+    import clifpy
+    import yaml
+
+    path = Path(clifpy.__file__).parent / "schemas" / "2.1" / f"{table}_schema.yaml"
+    col = next(c for c in yaml.safe_load(path.read_text())["columns"] if c["name"] == column)
+    return frozenset(col["permissible_values"])
+
+
+# Values CLIF 3.0.0 (tagged 2026-12-04) introduced or renamed, for the columns the
+# cohort rules read. Only used to recognise a CLIF 3.0 extract and refuse it.
+_CLIF_3_NAMES = {
+    ("hospitalization", "discharge_category"): {
+        "snf", "acute_ip_rehab", "ltach", "acute_care_hosp", "group_home",
+        "chemical_dependency", "ama", "assisted_living", "still_admitted",
+        "mental_health_hosp"},
+    ("adt", "location_category"): {"l_and_d"},
+    ("respiratory_support", "device_category"): {
+        "hfnc", "face_mask", "trach_collar", "t_piece", "nasal_cannula", "blow_by",
+        "room_air"},
+}
+
+
+def check_mcide(df: pl.DataFrame, table: str, column: str) -> pl.DataFrame:
+    """Check a category column against the CLIF 2.1 mCIDE list; return df.
+
+    Letter case and surrounding spaces are ignored, as in every rule
+    (`norm_category`). Three outcomes:
+
+      * every value is a CLIF 2.1 value: silent;
+      * a value is a CLIF 3.0 name ("ltach", "trach_collar"): ValueError. The
+        rules match CLIF 2.1 names, so a 3.0 extract would silently lose
+        outcomes (no LTAC discharge, no tracheostomy);
+      * any other unknown value: a warning that names it. It counts as "other"
+        in every rule. Category names are not PHI.
+    """
+    import warnings
+
+    if column not in df.columns:
+        return df
+    written = df[column].cast(pl.Utf8).drop_nulls().unique().to_list()
+    allowed = {v.strip().lower() for v in mcide_values(table, column)}
+    # keyed by the normalised value; reported as the site wrote it
+    unknown = {w.strip().lower(): w.strip() for w in written}
+    unknown = {k: w for k, w in unknown.items() if k not in allowed}
+    clif3 = sorted(set(unknown) & _CLIF_3_NAMES.get((table, column), set()))
+    if clif3:
+        raise ValueError(
+            f"{table}.{column} uses CLIF 3 names {clif3}. This benchmark reads "
+            f"CLIF 2.1; build the cohort from a CLIF 2.1 extract.")
+    if unknown:
+        warnings.warn(f"{table}.{column} has values that are not CLIF 2.1 mCIDE and "
+                      f"will not match any label or rule: {sorted(unknown.values())}",
+                      stacklevel=2)
+    return df
+
+
 def _load(table_cls, cfg: dict, filters: Optional[dict] = None,
           columns: Optional[list[str]] = None) -> pl.DataFrame:
     """Internal: instantiate a clifpy table class and return a polars DataFrame."""
@@ -130,9 +265,10 @@ def load_hospitalization(cfg: dict, hospitalization_ids: Optional[list[str]] = N
                          columns: Optional[list[str]] = None) -> pl.DataFrame:
     """clifpy Hospitalization → polars."""
     from clifpy.tables import Hospitalization
-    return _load(Hospitalization, cfg,
-                 filters=_id_filter("hospitalization_id", hospitalization_ids),
-                 columns=columns)
+    df = _load(Hospitalization, cfg,
+               filters=_id_filter("hospitalization_id", hospitalization_ids),
+               columns=columns)
+    return check_mcide(df, "hospitalization", "discharge_category")
 
 
 def load_patient(cfg: dict, patient_ids: Optional[list[str]] = None,
@@ -146,7 +282,8 @@ def load_patient(cfg: dict, patient_ids: Optional[list[str]] = None,
 def load_adt(cfg: dict, hospitalization_ids: Optional[list[str]] = None) -> pl.DataFrame:
     """clifpy Adt → polars."""
     from clifpy.tables import Adt
-    return _load(Adt, cfg, filters=_id_filter("hospitalization_id", hospitalization_ids))
+    df = _load(Adt, cfg, filters=_id_filter("hospitalization_id", hospitalization_ids))
+    return check_mcide(df, "adt", "location_category")
 
 
 def load_respiratory_support(cfg: dict, hospitalization_ids: list[str],
@@ -156,7 +293,8 @@ def load_respiratory_support(cfg: dict, hospitalization_ids: list[str],
     filters: dict = _id_filter("hospitalization_id", hospitalization_ids)
     if device_categories:
         filters["device_category"] = device_categories
-    return _load(RespiratorySupport, cfg, filters=filters)
+    df = _load(RespiratorySupport, cfg, filters=filters)
+    return check_mcide(df, "respiratory_support", "device_category")
 
 
 def load_vitals(cfg: dict, hospitalization_ids: list[str],
@@ -240,6 +378,8 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
       2. Load hospitalization filtered to those ids.
       3. Load patient filtered to those patient_ids.
       4. Apply null-date / age / LOS filters.
+      5. Stitch, then keep only encounters wholly inside the benchmark window
+         (constants.BENCHMARK_WINDOW_*; skipped for site == "mimic").
 
     Both returned frames carry hospitalization_join_id (the stitched-encounter
     key); the row grain stays one-per-hospitalization_id.
@@ -253,9 +393,12 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
         every hospitalization belonging to a cohort encounter — which is a
         SUPERSET of the cohort's own hospitalization_ids.
     """
+    from flair_benchmark.cohort.strobe import record
+
     adt = load_adt(cfg)
+    record(adt, "All hospital admissions", box="Hospitalizations")
     icu_hosp_ids = (
-        adt.filter(pl.col("location_category").str.to_lowercase() == "icu")
+        adt.filter(norm_category("location_category") == "icu")
         .select("hospitalization_id")
         .unique()["hospitalization_id"]
         .to_list()
@@ -266,7 +409,8 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
         hospitalization_ids=icu_hosp_ids,
         columns=["hospitalization_id", "patient_id", "admission_dttm",
                  "discharge_dttm", "age_at_admission", "discharge_category"],
-    )
+    ).pipe(record, "Admitted to an ICU", reason="No ICU stay",
+           box="Hospitalizations with an ICU stay")
 
     patient_ids = hosp.select("patient_id").unique()["patient_id"].to_list()
     patient = load_patient(
@@ -278,13 +422,20 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
 
     cohort = (
         hosp.join(patient, on="patient_id", how="inner")
+        .pipe(record, "Linked to a patient", reason="No linked patient record")
         .filter(pl.col("admission_dttm").is_not_null()
                 & pl.col("discharge_dttm").is_not_null())
+        .pipe(record, "Admission and discharge times recorded",
+              reason="Missing admission or discharge time")
         .filter(pl.col("age_at_admission") >= min_age)
+        .pipe(record, f"Adults (age ≥ {min_age})", reason=f"Younger than {min_age} y")
         .filter(
             ((pl.col("discharge_dttm") - pl.col("admission_dttm")).dt.total_seconds() / 86400.0)
             > min_los_days
         )
+        .pipe(record, f"Length of stay over {min_los_days:g} days",
+              reason=("Discharged at or before the admission time" if min_los_days == 0
+                      else f"Length of stay of {min_los_days:g} days or less"))
         .select([
             "hospitalization_id", "patient_id", "admission_dttm", "discharge_dttm",
             "age_at_admission", "sex_category", "race_category", "ethnicity_category",
@@ -292,15 +443,33 @@ def base_icu_cohort(cfg: dict, min_age: int = 18,
         ])
     )
 
-    # Stitch encounters once (cached) and tag both frames with the block key.
+    # Stitch encounters once (frozen in the snapshot) and tag both frames with the block key.
     from flair_benchmark.cohort.stitch import (
         JOIN_ID,
         attach_join_id,
         load_or_build_encounter_index,
         members_of_joins,
     )
-    idx = load_or_build_encounter_index(cfg, cfg.get("stitch_time_interval_hours", 6))
-    cohort = attach_join_id(cohort, idx)
+    idx = load_or_build_encounter_index(cfg)
+    cohort = attach_join_id(cohort, idx).pipe(
+        record, "Admissions < 6 h apart combined into one stay", box="ICU encounters")
+
+    # Benchmark window, before any task logic or the split: drop the WHOLE encounter
+    # if any member hospitalization (ICU or not) has a leg outside it.
+    if cfg["site"].lower() != "mimic":
+        members = load_hospitalization(
+            cfg,
+            hospitalization_ids=members_of_joins(
+                idx, cohort[JOIN_ID].cast(pl.Utf8).unique().to_list()),
+            columns=["hospitalization_id", "admission_dttm", "discharge_dttm"],
+        )
+        kept = in_benchmark_window(attach_join_id(members, idx))
+        cohort = cohort.filter(pl.col(JOIN_ID).is_in(kept)).pipe(
+            record, f"Admitted and discharged {BENCHMARK_WINDOW_START} "
+                    f"to {BENCHMARK_WINDOW_END}",
+            reason=f"Admitted or discharged outside {BENCHMARK_WINDOW_START} "
+                   f"to {BENCHMARK_WINDOW_END}",
+            box="ICU encounters in the benchmark window")
 
     # Keep ADT at ENCOUNTER grain, not cohort grain. Trimming it to the cohort's
     # own hospitalization_ids would drop sibling admissions that belong to the

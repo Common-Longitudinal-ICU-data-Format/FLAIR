@@ -42,17 +42,32 @@ from __future__ import annotations
 
 import polars as pl
 
-from flair_benchmark.cohort.clif import base_icu_cohort, load_hospitalization
+from flair_benchmark.cohort.clif import (
+    base_icu_cohort,
+    load_hospitalization,
+    norm_category,
+)
 from flair_benchmark.cohort.events import compute_readmission_timing
 from flair_benchmark.cohort.stitch import attach_join_id, load_or_build_encounter_index
+from flair_benchmark.cohort.strobe import record
 
 PRED_HOUR = 7
 GRID_STEP = "24h"
 
+# Plain-language wording for the cohort flow diagram (shared by both daily tasks).
+FLOW = {
+    "x_no_first_icu": "No first ICU stay identified",
+    "x_died_before_first": f"Died before the first {PRED_HOUR:02d}:00 prediction",
+    "x_left_before_first": (f"Left the ICU alive before the first {PRED_HOUR:02d}:00 "
+                            "prediction"),
+    "cohort": f"ICU encounters with at least one {PRED_HOUR:02d}:00 prediction",
+    "outcomes": "Hospital outcome",
+}
+
 # Columns every consumer (Task 1 / Task 2) needs out of the grid.
 GRID_COLS = [
     "hospitalization_join_id", "hospitalization_id", "patient_id",
-    "prediction_dttm", "discharge_category",
+    "prediction_dttm", "window_end_dttm", "discharge_category",
     "age_at_admission", "sex_category", "race_category", "ethnicity_category",
 ]
 
@@ -104,7 +119,7 @@ def _encounter_timing(adt: pl.DataFrame) -> pl.DataFrame:
     # Representative hospitalization_id: the real hospitalization that owns the
     # earliest ICU ADT row in the encounter (robust to the std_location merge).
     rep = (
-        adt.filter(pl.col("location_category").str.to_lowercase() == "icu")
+        adt.filter(norm_category("location_category") == "icu")
         .group_by("hospitalization_join_id")
         .agg(
             pl.col("hospitalization_id")
@@ -179,7 +194,7 @@ def encounter_attributes(cfg: dict, cohort: pl.DataFrame) -> pl.DataFrame:
     trail). Tasks anchored inside the ICU stay (T1/T2/T5) typically drop this and
     use the first-ICU owner from the timing step instead.
     """
-    idx = load_or_build_encounter_index(cfg, cfg.get("stitch_time_interval_hours", 6))
+    idx = load_or_build_encounter_index(cfg)
     demo = collapse_demographics(cohort)
     disp = _encounter_disposition(cfg, cohort, idx)
     return demo.join(disp, on="hospitalization_join_id", how="inner")
@@ -236,7 +251,8 @@ def build_icu_encounter_cohort(cfg: dict) -> pl.DataFrame:
     # the admitting-member id before joining timing.
     enc = encounter_attributes(cfg, cohort).drop("hospitalization_id")
     timing = _encounter_timing(adt)
-    enc = enc.join(timing, on="hospitalization_join_id", how="inner")
+    enc = enc.join(timing, on="hospitalization_join_id", how="inner").pipe(
+        record, "First ICU stay identified", reason=FLOW["x_no_first_icu"])
 
     enc = enc.with_columns([
         (
@@ -244,7 +260,22 @@ def build_icu_encounter_cohort(cfg: dict) -> pl.DataFrame:
             + pl.duration(days=1, hours=PRED_HOUR)
         ).alias("pred_start"),
         pred_stop_expr().alias("pred_stop"),
-    ])
+    ]).with_columns(pl.col("pred_stop").alias("window_end_dttm"))
+
+    # Encounters with no 07:00 inside the first ICU stay get no prediction.
+    # Split them by why: an early death is an outcome the model never sees,
+    # and readers need that number to judge generalizability.
+    no_prediction = pl.col("pred_start") >= pl.col("pred_stop")
+    died_first = (pl.col("death_dttm").is_not_null()
+                  & (pl.col("death_dttm") <= pl.col("pred_start")))
+    enc = (
+        enc.filter(~(no_prediction & died_first))
+        .pipe(record, "Alive at the first daily prediction time",
+              reason=FLOW["x_died_before_first"])
+        .filter(~no_prediction)
+        .pipe(record, "In the ICU at the first daily prediction time",
+              reason=FLOW["x_left_before_first"])
+    )
 
     grid = (
         enc.with_columns(
@@ -257,6 +288,8 @@ def build_icu_encounter_cohort(cfg: dict) -> pl.DataFrame:
         )
         .explode("prediction_dttm")
         .filter(pl.col("prediction_dttm").is_not_null())
+        .pipe(record, f"In ICU at {PRED_HOUR:02d}:00 on ≥ 1 day (first daily prediction)",
+              box=FLOW["cohort"])
     )
 
     return grid.select(GRID_COLS)

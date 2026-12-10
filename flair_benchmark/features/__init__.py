@@ -11,14 +11,16 @@ The heavier full CLIF->MEDS path (`build_meds_tables`, `build_shared_meds`) live
 in extractors.py alongside it; import it from there directly.
 
 For WIDE time-series data (vitals, labs, assessments, respiratory support), use
-clifpy's `ClifOrchestrator.create_wide_dataset` directly — FLAIR no longer wraps
+clifpy's `ClifOrchestrator.create_wide_dataset` directly — FLAIR does not wrap
 it. Note that clifpy applies NO leakage guard: filter its result to
-`event_time <= feature_cutoff_dttm` from the cohort yourself.
+`event_time <= prediction_dttm` from the cohort yourself (prediction time is
+the data boundary: nothing after it may be read).
 
 Emitted events always carry subject_id, hospitalization_id AND
 hospitalization_join_id. See features/_config.py:ELF_SCHEMA.
 """
 
 from flair_benchmark.features.extractors import get_meds_stream
+from flair_benchmark.features.point_in_time import model_inputs, point_in_time
 
-__all__ = ["get_meds_stream"]
+__all__ = ["get_meds_stream", "model_inputs", "point_in_time"]

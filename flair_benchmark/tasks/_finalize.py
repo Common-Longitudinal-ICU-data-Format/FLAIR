@@ -3,20 +3,11 @@
 Every task's build() ends with `finalize_cohort(df, OUTPUT_COLS, META)`,
 which selects the task's contract columns and appends:
 
-  feature_cutoff_dttm  datetime  The last instant whose data may be used as a
-                         feature for this row. Defaults to prediction_dttm.
-                         A task may set it EARLIER when its own prediction
-                         timestamp would leak the outcome. extubation_failure_24h
-                         avoids that by moving prediction_dttm itself 30 min
-                         before extubation, so its cutoff equals prediction_dttm.
-
-                         Stamped on EVERY cohort on purpose. Feature extraction
-                         (`flair fe-meds`, or your own code over clifpy) receives
-                         a cohort parquet and never imports the task module, so
-                         the cutoff has to travel as data. Making it a value rather
-                         than a flag also means features/extractors.py keeps one
-                         comparison (`time <= end_time`) and is correct without
-                         knowing per-task strictness exists.
+  prediction_dttm is the prediction time AND the only data boundary. A model
+  may use data timestamped at or before prediction_dttm and must not read
+  anything after it. There is no separate "cutoff" column: a task whose natural
+  event time would leak the outcome moves prediction_dttm itself earlier
+  (extubation_failure_24h sets it 5 min before the extubation).
 
   window_number  Int32   1-based k-th prediction timestep per stitched
                          encounter (hospitalization_join_id), ordered by
@@ -38,6 +29,10 @@ key (per-row prevalence and all per-row report metrics).
 
 These columns let `flair build-report` bin discrimination by window and
 join predictions back to the cohort without datetime arithmetic.
+
+Rows are returned sorted by (hospitalization_join_id, prediction_dttm,
+prediction_id), so the same cohort is always written in the same order and a
+model trained on it is reproducible.
 """
 
 from __future__ import annotations
@@ -60,16 +55,7 @@ def finalize_cohort(df: pl.DataFrame, output_cols: list[str], meta: dict) -> pl.
         keep = ["patient_id", *keep]
     if block_key == "hospitalization_join_id" and block_key not in keep:
         keep = [*keep, "hospitalization_join_id"]
-    if "feature_cutoff_dttm" in df.columns and "feature_cutoff_dttm" not in keep:
-        keep = [*keep, "feature_cutoff_dttm"]
     df = df.select(keep)
-
-    # Cohort contract, not a task option: a cohort without this column cannot be
-    # distinguished from one whose task simply never set it, and features/_scope.py
-    # would have to guess. Default = prediction_dttm, i.e. today's inclusive cutoff.
-    if "feature_cutoff_dttm" not in df.columns and "prediction_dttm" in df.columns:
-        df = df.with_columns(
-            pl.col("prediction_dttm").alias("feature_cutoff_dttm"))
 
     if multi_row and "prediction_dttm" in df.columns:
         df = df.with_columns(
@@ -92,4 +78,11 @@ def finalize_cohort(df: pl.DataFrame, output_cols: list[str], meta: dict) -> pl.
         id_parts.append(pl.col("patient_id").cast(pl.Utf8))
     id_parts.append(pl.col("window_number").cast(pl.Utf8))
     df = df.with_columns(pl.concat_str(id_parts, separator="-").alias("prediction_id"))
-    return df
+
+    # Fixed row order. Joins and group_bys upstream return rows in an arbitrary
+    # order, and a model fit on the same rows in a different order can differ
+    # (XGBoost hist sums, CV fold contents), so an unsorted cohort makes the
+    # baseline non-reproducible run to run. prediction_id is unique per row, so
+    # it breaks every tie.
+    order = [c for c in (block_key, "prediction_dttm", "prediction_id") if c in df.columns]
+    return df.sort(order)

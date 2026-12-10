@@ -13,6 +13,6 @@ here reads predictions, and nothing in `report/` reads raw CLIF data.
 Import the submodule you need directly — there is no re-export here, so the
 import site names the file that owns the function:
 
-    from flair_benchmark.cohort.clif import read_clif_config, base_icu_cohort
+    from flair_benchmark.cohort.clif import read_flair_config, base_icu_cohort
     from flair_benchmark.cohort.stitch import assign_split, attach_join_id
 """

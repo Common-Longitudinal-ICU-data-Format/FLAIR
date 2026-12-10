@@ -28,8 +28,8 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
 </div></div>
 
 <div class="wrap">
-  <p class="eyebrow">continuous · one-per-window</p>
   <h1>ICU Daily In-Hospital Mortality at 07:00 Local</h1>
+  <p class="kind">Continuous task. One prediction per ICU day at 07:00.</p>
 
   <p class="lead">
     At every local 07:00 rounds anchor during the first ICU stay, predict
@@ -70,14 +70,14 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
   <dl class="def">
     <dt>Prediction-window start (pred_start)</dt>
     <dd>
-      \[ \text{pred\_start}_i = \text{trunc}\!\bigl(t^{\text{ICU}_1,\text{start}}_i,\,1\text{d}\bigr) + 1\text{d} + 7\text{h}. \]
+      \[ \mathrm{pred\_start}_i = \text{trunc}\!\bigl(t^{\text{ICU}_1,\text{start}}_i,\,1\text{d}\bigr) + 1\text{d} + 7\text{h}. \]
       The first decision point is local 07:00 on the calendar day <em>after</em>
       first ICU admission. A patient admitted at 03:00 Monday gets their first
       prediction at 07:00 Tuesday.
     </dd>
     <dt>Prediction-window stop (pred_stop)</dt>
     <dd>
-      \[ \text{pred\_stop}_i = \min\!\bigl(\texttt{coalesce}(t^{\text{ICU}_1,\text{end}}_i,\, t^{\text{disch}}_i),\, t^{\text{disch}}_i,\, t^{\text{death}}_i\bigr). \]
+      \[ \mathrm{pred\_stop}_i = \min\!\bigl(\texttt{coalesce}(t^{\text{ICU}_1,\text{end}}_i,\, t^{\text{disch}}_i),\, t^{\text{disch}}_i,\, t^{\text{death}}_i\bigr). \]
       Predictions cease at the earliest of first-ICU-stay end, discharge, and death
       (<code>pred_stop_expr</code>: a true <code>min_horizontal</code> that skips a null
       death, not a coalesce of death over discharge). Discharge stands in for a
@@ -86,11 +86,11 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
     <dt>Decision-point grid</dt>
     <dd>
       Daily 24h step:
-      \( D_i = \{\text{pred\_start}_i + k\cdot 24\text{h} : k\in\mathbb{Z}_{\ge 0},\ \text{pred\_start}_i + k\cdot 24\text{h} < \text{pred\_stop}_i\} \).
+      \( D_i = \{\mathrm{pred\_start}_i + k\cdot 24\text{h} : k\in\mathbb{Z}_{\ge 0},\ \mathrm{pred\_start}_i + k\cdot 24\text{h} < \mathrm{pred\_stop}_i\} \).
     </dd>
     <dt>Label (label_mortality)</dt>
     <dd>
-      Let \(\texttt{disp}_i = \texttt{lower}(\texttt{strip}(\texttt{discharge\_category}_i))\). For \(d \in D_i\):
+      Let \(\texttt{disp}_i = \texttt{lower}(\texttt{strip}(\mathtt{discharge\_category}_i))\). For \(d \in D_i\):
       \[ y_i(d) = \mathbb{1}\!\left[ \texttt{disp}_i \in \{\texttt{"expired"},\, \texttt{"hospice"}\} \right]. \]
       A null <code>disp</code> or any non-matching value (Home, SNF, Rehab, LTACH,
       AMA, Other, <code>Still Admitted</code>, …) yields \(y_i(d)=0\). The label is
@@ -104,7 +104,7 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
     <li>Age at admission \(\ge 18\) with valid <code>admission_dttm</code> and <code>discharge_dttm</code>.</li>
     <li>\(\ge 1\) ICU ADT record (first ICU stay is defined).</li>
     <li>First ICU stay long enough to contain at least one 07:00 grid point after
-        the admission day (i.e. \(\text{pred\_start}_i < \text{pred\_stop}_i\)).</li>
+        the admission day (i.e. \(\mathrm{pred\_start}_i < \mathrm{pred\_stop}_i\)).</li>
   </ul>
   <p>
     There is <strong>no</strong> <code>discharge_category</code> filter. Stays
@@ -155,7 +155,7 @@ flowchart TD
   grid["daily 07:00 grid<br/>d ∈ [pred_start, pred_stop), step = 24h"]
   label["broadcast label_*<br/>T1: y=1 iff disp ∈ {Expired, Hospice}<br/>T2: y=1 iff disp matches ltach|long.?term<br/>(null / Still Admitted ⇒ 0)"]
   split["train/test split<br/>(temporal; random 75/25 for site=mimic)"]
-  out(["output parquet<br/>(label_mortality or label_ltach,<br/>window_number, prediction_id,<br/>feature_cutoff_dttm, split)"])
+  out(["output parquet<br/>(label_mortality or label_ltach,<br/>window_number, prediction_id,<br/>prediction_dttm, split,<br/>window_end_dttm (evaluation only))"])
   xicu["EXCLUDE: no ICU ADT"]
   xshort["EXCLUDE: stay ends before<br/>first 07:00 grid point"]
   raw --> cohort --> icu --> timing --> ps --> pp --> grid --> label --> split --> out
@@ -179,15 +179,15 @@ flowchart TD
     <li>Compute first-ICU-stay window via <code>compute_readmission_timing(adt)</code> at encounter grain (<code>_encounter_timing</code>).</li>
     <li>Compute pred_start by truncating \(t^{\text{ICU}_1,\text{start}}_i\) to date, adding 1 day, then 7 hours.</li>
     <li>Compute pred_stop \(= \min(\texttt{coalesce}(t^{\text{ICU}_1,\text{end}}_i, t^{\text{disch}}_i),\, t^{\text{disch}}_i,\, t^{\text{death}}_i)\).</li>
-    <li>Explode the daily 07:00 grid \([\text{pred\_start}_i, \text{pred\_stop}_i)\) per encounter (<code>pl.datetime_ranges</code>, <code>interval="24h"</code>, <code>closed="left"</code>).</li>
+    <li>Explode the daily 07:00 grid \([\mathrm{pred\_start}_i, \mathrm{pred\_stop}_i)\) per encounter (<code>pl.datetime_ranges</code>, <code>interval="24h"</code>, <code>closed="left"</code>).</li>
     <li>Broadcast the label (disp &isin; {expired, hospice}, null-safe via <code>fill_null(False)</code>) to every grid row.</li>
     <li>Apply the train/test split (<code>flair_benchmark.cohort.stitch.assign_split</code>), keyed on <code>prediction_dttm</code>: temporal, or random 75/25 for <code>site="mimic"</code>.</li>
-    <li>Select <code>OUTPUT_COLS</code>, append <code>window_number</code>, <code>prediction_id</code>, and <code>feature_cutoff_dttm</code> (<code>finalize_cohort</code>), and persist as parquet.</li>
+    <li>Select <code>OUTPUT_COLS</code>, append <code>window_number</code> and <code>prediction_id</code> (<code>finalize_cohort</code>), and persist as parquet. <code>prediction_dttm</code> is the prediction time and the only data boundary; <code>window_end_dttm</code> (when the stay's prediction window ends) is an evaluation-only column used by the continuous report's peak-score lead rule, not a feature.</li>
   </ol>
 
   <h2>Design choices and rationale</h2>
 
-  <h4>Why an unconditional cohort</h4>
+  <h3>Why an unconditional cohort</h3>
   <p>
     Earlier drafts used a conditional-on-non-survival cohort
     (<code>discharge_category</code> &isin; {LTACH, Expired, Hospice}) to manufacture
@@ -201,7 +201,7 @@ flowchart TD
     ~10–15% per-row positive in MIMIC-CLIF). AUPRC is reported alongside AUROC.
   </p>
 
-  <h4>Why 07:00 local rounds anchor</h4>
+  <h3>Why 07:00 local rounds anchor</h3>
   <p>
     ICU morning rounds are the canonical decision cadence; predictions produced
     before rounds are actionable that day, after rounds are not. The 07:00
@@ -212,14 +212,14 @@ flowchart TD
     local time; changing it breaks cross-site comparability.
   </p>
 
-  <h4>Why daily (not hourly)</h4>
+  <h3>Why daily (not hourly)</h3>
   <p>
     The decision being modeled — terminal-trajectory commitment — does not change
     hour-to-hour. A daily cadence matches the clinical question and keeps row counts
     manageable.
   </p>
 
-  <h4>Why Hospice counts as mortality</h4>
+  <h3>Why Hospice counts as mortality</h3>
   <p>
     CLIF separates <code>Expired</code> (death in hospital) from <code>Hospice</code>
     (alive at discharge to hospice). T1 bundles them: transition-to-hospice is the
@@ -229,7 +229,7 @@ flowchart TD
     editing it changes the task definition and its audit hash.
   </p>
 
-  <h4>Why null / Still Admitted are kept as label-0</h4>
+  <h3>Why null / Still Admitted are kept as label-0</h3>
   <p>
     Dropping these would silently shrink the denominator and bias prevalence upward.
     Treating them as negatives matches the standard in-hospital mortality definition:

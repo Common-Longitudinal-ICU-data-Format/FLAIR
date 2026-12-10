@@ -12,23 +12,24 @@ convert later. The full path runs the real ETL and writes MEDS-standard tables.
 
 THE LEAKAGE RULE, which differs between them and is the thing to get right:
 
-  - get_meds_stream bounds events at the ENCOUNTER's feature horizon —
-    `time <= max(feature_cutoff_dttm)` over the whole hospitalization_join_id
-    block, not each prediction row's own cutoff.
+  - get_meds_stream bounds events at the ENCOUNTER's latest prediction time —
+    `time <= max(prediction_dttm)` over the whole hospitalization_join_id
+    block, not each prediction row's own prediction time.
   - build_meds_tables leaves the table UNBOUNDED on purpose.
 
 NEITHER OUTPUT IS SAFE TO FEED A MODEL AS-IS. Both are keyed on the encounter,
 not on a prediction row, so for a daily task an encounter's events run up to its
-LAST day's cutoff — a row predicting on day 2 can see day 5's events. The
-per-prediction cut is the downstream featurizer's job: join on
-hospitalization_join_id and keep `time <= feature_cutoff_dttm` for that row.
+LAST day's prediction time — a row predicting on day 2 can see day 5's events.
+The per-prediction cut is the downstream featurizer's job, and there is one
+function for it: `features.point_in_time.point_in_time(events, cohort)` (with
+`model_inputs(cohort)` for the cohort columns). Do not hand-write the join.
 Bounding here would mean re-extracting per prediction row instead of once per
 encounter, which is the whole reason the table is shaped this way.
 
-The cutoff column is `feature_cutoff_dttm`, stamped by tasks/_finalize.py. It
-defaults to `prediction_dttm`; a task may set it EARLIER if its prediction
-timestamp would itself leak the outcome (no shipped task does today). Read the cutoff column, never
-`prediction_dttm` directly — that is what keeps the two paths agreeing per task.
+THE RULE: prediction_dttm is the prediction time and the only data boundary.
+Data timestamped at or before prediction_dttm may be used; nothing after it may
+be read. A task whose natural event time would leak the outcome moves
+prediction_dttm itself earlier (extubation_failure_24h: 5 min before extubation).
 
 Depends on: cohort/clif.py, cohort/stitch.py, features/_config.py,
             features/_scope.py, meds_etl/.

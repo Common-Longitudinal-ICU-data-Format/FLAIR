@@ -11,9 +11,12 @@ Public entry: `build_meds_events(clif_cfg, elf_cfg, hosp_ids)` returns
 `(events_df, domain_versions)` where events_df has the MEDS_SCHEMA columns. The
 bundled per-domain concept YAMLs live in `concepts/`.
 
-CONCURRENCY. Domains are independent single-table pulls, so they are extracted in
-parallel. `max_workers` comes from the argument, `elf_cfg['max_workers']`, or the
-env var FLAIR_MEDS_WORKERS; `max_workers=1` gives strictly serial execution. The
+CONCURRENCY. Domains are independent single-table pulls and CAN be extracted in
+parallel, but the default is SERIAL (1 worker): clifpy shares one DuckDB
+connection across threads, and parallel domain workers can fail with
+"InvalidInputException: Attempting to execute an unsuccessful or closed pending
+query result". `max_workers` comes from the argument, `elf_cfg['max_workers']`,
+or the env var FLAIR_MEDS_WORKERS (opt in to parallelism, e.g. 4); otherwise 1. The
 concatenated output is ALWAYS in ELF-config domain order regardless of worker
 count — results are written into a pre-sized list by index, never appended.
 
@@ -149,8 +152,8 @@ def _resolve_workers(max_workers: int | None, elf_cfg: dict, n_domains: int) -> 
         env = os.environ.get("FLAIR_MEDS_WORKERS")
         max_workers = int(env) if env else None
     if max_workers is None:
-        max_workers = min(4, n_domains)
-    return max(1, int(max_workers))
+        max_workers = 1        # serial by default (shared DuckDB connection)
+    return max(1, min(int(max_workers), max(1, n_domains)))
 
 
 @contextlib.contextmanager

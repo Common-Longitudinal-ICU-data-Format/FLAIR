@@ -21,18 +21,13 @@ def _idx() -> pl.DataFrame:
     })
 
 
-def _task_df(cutoff: datetime | None = None) -> pl.DataFrame:
-    """A finalized cohort row.
-
-    ``feature_cutoff_dttm`` is a cohort-contract column (tasks/_finalize.py) and
-    defaults to prediction_dttm — the inclusive cutoff every task but one uses.
-    Pass ``cutoff`` to model a task that cuts strictly before its own anchor.
-    """
+def _task_df(pred: datetime | None = None) -> pl.DataFrame:
+    """A finalized cohort row. prediction_dttm is the prediction time and the
+    only data boundary (tasks/_finalize.py); pass ``pred`` to move it."""
     return pl.DataFrame({
         "hospitalization_id": ["h1"],
         JOIN_ID: ["e1"],
-        "prediction_dttm": [_dt(10)],
-        "feature_cutoff_dttm": [cutoff if cutoff is not None else _dt(10)],
+        "prediction_dttm": [pred if pred is not None else _dt(10)],
     })
 
 
@@ -42,7 +37,7 @@ def _patch_scope_index(monkeypatch):
     monkeypatch.setattr(
         scope_mod,
         "load_or_build_encounter_index",
-        lambda cfg, time_interval: _idx(),
+        lambda cfg: _idx(),
     )
 
 
@@ -50,7 +45,7 @@ def test_feature_scope_expands_join_id_to_all_member_hospitalizations(monkeypatc
     from flair_benchmark.features._scope import HORIZON_COL, feature_scope
 
     _patch_scope_index(monkeypatch)
-    scope = feature_scope(_task_df(), {"stitch_time_interval_hours": 6})
+    scope = feature_scope(_task_df(), {})
 
     assert scope.hospitalization_ids == ["h1", "h2"]
     assert scope.horizons.to_dicts() == [{JOIN_ID: "e1", HORIZON_COL: _dt(10)}]
@@ -86,7 +81,7 @@ def test_meds_stream_includes_sibling_hospitalization_events(monkeypatch):
     out = meds_mod.get_meds_stream(
         _task_df(),
         {"meds_stream": {"medication_admin_continuous": {"categories": ["norepinephrine"]}}},
-        {"stitch_time_interval_hours": 6},
+        {},
     )
 
     assert seen_hosp_ids == ["h1", "h2"]
@@ -127,7 +122,7 @@ def test_direct_meds_builder_expands_sibling_hospitalizations(monkeypatch, tmp_p
 
     out = fe_meds_mod.build_meds_tables(
         _task_df(),
-        {"stitch_time_interval_hours": 6},
+        {},
         str(elf_config),
         str(tmp_path / "meds"),
     )
@@ -137,15 +132,13 @@ def test_direct_meds_builder_expands_sibling_hospitalizations(monkeypatch, tmp_p
     assert set(out[JOIN_ID].to_list()) == {"e1"}
 
 
-# ==================================================== THE FEATURE-CUTOFF BOUNDARY
+# ================================================ THE PREDICTION-TIME BOUNDARY
 #
-# The cutoff was untested in BOTH directions: every fixture above puts events at
-# hours 9 and 11 against a horizon of 10, so nothing ever landed ON the boundary
-# and neither an inclusive nor a strict filter could be distinguished. No task
-# currently ships a cutoff earlier than its prediction_dttm (extubation_failure_24h
-# used to, before it moved prediction_dttm itself 30 min ahead of the extubation),
-# but the cohort contract still lets a task move the value rather than the
-# comparison, so both directions stay under test here.
+# The fixtures above put events at hours 9 and 11 against a horizon of 10, so
+# nothing lands ON the boundary. These tests pin both directions: an event at
+# the prediction time is included, one after it is not. A task that needs an
+# earlier boundary moves prediction_dttm itself (extubation: 5 min before the
+# extubation), never the comparison, so both directions stay under test.
 
 _STRICT = _dt(10) - timedelta(microseconds=1)
 
@@ -171,59 +164,48 @@ def _fake_meds(monkeypatch):
     return meds_mod
 
 
-def test_default_cutoff_keeps_the_boundary_sample(monkeypatch):
-    """cutoff == prediction_dttm is inclusive — unchanged behaviour for 3 of 4 tasks."""
+def test_prediction_time_keeps_the_boundary_sample(monkeypatch):
+    """The prediction-time boundary is inclusive: an event AT prediction_dttm is kept."""
     _patch_scope_index(monkeypatch)
     meds_mod = _fake_meds(monkeypatch)
     out = meds_mod.get_meds_stream(
         _task_df(),
         {"meds_stream": {"medication_admin_continuous": {"categories": ["norepinephrine"]}}},
-        {"stitch_time_interval_hours": 6})
+        {})
     assert _dt(10) in out["time"].to_list()
 
 
-def test_strict_cutoff_drops_the_boundary_sample(monkeypatch):
-    """A cutoff 1us earlier excludes the anchor row itself.
+def test_earlier_prediction_time_drops_the_boundary_sample(monkeypatch):
+    """A prediction time 1us earlier excludes the anchor row itself.
 
-    meds_stream.py still compares `time <= end_time`; only the value it compares
-    against moved. That is the point of carrying the cutoff as a timestamp rather
-    than a flag — the extractor never had to learn about strictness.
+    The extractor compares `time <= end_time`; only the value moved. That is how
+    a task that needs an earlier boundary works: it moves prediction_dttm.
     """
     _patch_scope_index(monkeypatch)
     meds_mod = _fake_meds(monkeypatch)
     out = meds_mod.get_meds_stream(
         _task_df(_STRICT),
         {"meds_stream": {"medication_admin_continuous": {"categories": ["norepinephrine"]}}},
-        {"stitch_time_interval_hours": 6})
+        {})
     assert out["time"].to_list() == [_dt(9)]
 
 
-def test_feature_scope_rejects_a_stale_cohort(monkeypatch):
-    """A cohort predating the contract column must fail LOUDLY, not fall back.
-
-    Silently defaulting to prediction_dttm is the exact failure this design exists
-    to prevent: a site would get an inclusive cutoff on a task that needs a strict
-    one and never know.
-    """
+def test_feature_scope_requires_prediction_time(monkeypatch):
+    """Without prediction_dttm there is no data boundary, so a bounded pull fails."""
     from flair_benchmark.features._scope import feature_scope
 
     _patch_scope_index(monkeypatch)
-    stale = _task_df().drop("feature_cutoff_dttm")
-    with pytest.raises(ValueError, match="feature_cutoff_dttm"):
-        feature_scope(stale, {"stitch_time_interval_hours": 6})
+    no_time = _task_df().drop("prediction_dttm")
+    with pytest.raises(ValueError, match="prediction_dttm"):
+        feature_scope(no_time, {})
 
-    # ...but fe_meds deliberately takes no horizon at all, so it stays legal there
-    scope = feature_scope(stale, {"stitch_time_interval_hours": 6},
-                          require_horizon=False)
+    # ...an unbounded pull (require_horizon=False) stays legal
+    scope = feature_scope(no_time, {}, require_horizon=False)
     assert scope.hospitalization_ids == ["h1", "h2"]
 
 
-def test_feature_scope_coalesces_a_null_cutoff_per_row(monkeypatch):
-    """A null cutoff falls back to THAT row's prediction time, not a sibling's.
-
-    A bare .max() over the column would skip the null and let h2's later cutoff
-    govern h1 — widening h1's window past its own prediction.
-    """
+def test_feature_scope_horizon_is_the_latest_prediction_time(monkeypatch):
+    """The loading bound for an encounter is its LATEST row's prediction time."""
     from flair_benchmark.features._scope import HORIZON_COL, feature_scope
 
     _patch_scope_index(monkeypatch)
@@ -231,8 +213,6 @@ def test_feature_scope_coalesces_a_null_cutoff_per_row(monkeypatch):
         "hospitalization_id": ["h1", "h2"],
         JOIN_ID: ["e1", "e1"],
         "prediction_dttm": [_dt(10), _dt(12)],
-        "feature_cutoff_dttm": [None, _STRICT],
-    }, schema_overrides={"feature_cutoff_dttm": pl.Datetime("us")})
-    scope = feature_scope(df, {"stitch_time_interval_hours": 6})
-    # max(coalesce) = max(10:00, 09:59:59.999999) = 10:00, not 09:59:59.999999
-    assert scope.horizons.to_dicts() == [{JOIN_ID: "e1", HORIZON_COL: _dt(10)}]
+    })
+    scope = feature_scope(df, {})
+    assert scope.horizons.to_dicts() == [{JOIN_ID: "e1", HORIZON_COL: _dt(12)}]

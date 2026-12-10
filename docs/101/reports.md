@@ -16,8 +16,7 @@ produces, read [eval_modes/episodic.md](../eval_modes/episodic.md) or
 flair build-report preds.parquet \
   --task icu_daily_mortality \
   --out ./report/ \
-  --cohort cohort.parquet \
-  --viz            # or --no-viz
+  --cohort cohort.parquet
 ```
 
 | flag | default | purpose |
@@ -25,8 +24,7 @@ flair build-report preds.parquet \
 | `--task` | (required) | task name |
 | `--out` | (required) | output directory for the JSON bundle |
 | `--mode` | inferred | `episodic` \| `continuous` (see below) |
-| `--cohort` | — | task cohort parquet; joins demographics + `window_number` when they don't flow through `preds` |
-| `--viz/--no-viz` | on | render local sanity-check PNGs (needs `flair-benchmark[viz]`); never uploaded |
+| `--cohort` | — | task cohort parquet; joins demographics, `window_number` and (daily tasks) `window_end_dttm` when they don't flow through `preds` |
 
 Reports are **always** scored on the held-out `test` split. There is no override:
 the home site trains on `train`, every site is scored on `test`, so cross-site
@@ -66,7 +64,7 @@ warning to pass `--mode` explicitly). META's `report_mode` is validated but not
 read here. The old `--mode peak` and
 `--mode landmark` were merged into `continuous`.
 
-## `landmark.json` — four numbers
+## `landmark.json` — pooled discrimination and calibration
 
 FORWARD landmarking at **`hospitalization_time`** = day/hour 1..horizon since each
 stay's first prediction window — never anchored on the event or outcome. The risk
@@ -75,7 +73,7 @@ event-free), so per-landmark `n` is a true Kaplan-Meier "No. at risk" count. The
 horizon comes from **`META['landmark_horizon']`**, a count in the task's
 `window_unit`: **30 daily** landmarks for T1/T2. Never hardcoded.
 
-Four numbers, each published **pooled** (with a CI) and **per landmark** (the curve
+Each number is published **pooled** (with a CI) and **per landmark** (the curve
 behind it, with a CI ribbon):
 
 | number | pooled how | citation |
@@ -84,6 +82,10 @@ behind it, with a CI ribbon):
 | `auprc` | case-weighted, since average precision is anchored on the positives | — |
 | `brier` | n-weighted, which *is* the pooled mean squared error | Brier 1950 |
 | `calibration_slope` | ONE logistic fit over all landmark rows | Cox 1958 |
+| `calibration_intercept` | calibration-in-the-large: ONE logistic fit over all landmark rows with the slope fixed at 1 (0 = calibrated; > 0 under-predicts, < 0 over-predicts) | Cox 1958 |
+| `mean_predicted` / `observed_rate` | mean predicted risk and observed event rate over all landmark rows | — |
+
+All CIs come from one shared stay-level bootstrap.
 
 The calibration slope is a single fit, **not** an average of per-landmark slopes:
 averaging regression coefficients is a different estimator, and one degenerate
@@ -119,7 +121,12 @@ One hospitalization is the unit of analysis:
 
 - **continuous** — collapse to the peak: `score = max(y_prob)` over the stay,
   `label = ever positive`. One alert per hospitalization, which is how a real-time
-  alerting model is actually deployed.
+  alerting model is actually deployed. The peak only uses predictions made at least
+  24 h (`PEAK_MIN_LEAD_HOURS`) before the stay's prediction window ends
+  (`window_end_dttm`, an evaluation-only column in the daily-task cohorts), so a score
+  from the last hours before death or discharge does not count as an early warning.
+  Stays with no such prediction are left out and counted
+  (`metadata.n_hospitalizations_without_lead`).
 - **episodic** — already one row per stay. Nothing to collapse.
 
 It holds three things:
@@ -176,9 +183,9 @@ masking one alone is theatre, because the published `n` recovers it by subtracti
 Subgroup levels with fewer than 10 stays are dropped entirely, not merely suppressed:
 even an AUROC on <10 patients can reveal individual outcomes.
 
-## `--viz`
+## Local PNGs (`report/viz/`)
 
-PNGs under `report/viz/`, for local validation only — never uploaded. Every plot
+Every run writes PNGs under `report/viz/`, for local validation only — never uploaded. Every plot
 reads the same dicts that were written to disk, so a figure can never show a number
 the JSON does not contain.
 

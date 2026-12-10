@@ -11,7 +11,6 @@ test_extubation_failure_label.py.
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 
 import polars as pl
@@ -35,8 +34,7 @@ BASE = datetime(2021, 1, 1)
 
 
 def test_every_live_task_owns_its_clinical_policy_inline():
-    """Policy is no longer centralized in _constants.py — each task's META must
-    self-contain the full clinical policy (threshold, action, direction,
+    """Each task's META self-contains the full clinical policy (threshold, action, direction,
     report_mode), value-validated by get_task."""
     from flair_benchmark.tasks import get_task, list_tasks
 
@@ -51,13 +49,11 @@ def test_every_live_task_owns_its_clinical_policy_inline():
         assert meta["clinical_direction"] in ("above", "below"), name
 
 
-def test_finalize_cohort_always_stamps_a_feature_cutoff():
-    """feature_cutoff_dttm is a cohort CONTRACT column, not a task option.
+def test_finalize_cohort_has_no_separate_cutoff_column():
+    """prediction_dttm is the prediction time AND the only data boundary.
 
-    Feature extraction reads a cohort parquet and never imports the task module
-    (`flair fe-meds --task` is a path), so the cutoff has to travel as data. If it
-    were optional, features/_scope.py could not tell a task that wants the default
-    from a stale cohort that predates the column — and would have to guess.
+    There is no feature_cutoff_dttm column any more: a task whose natural event
+    time would leak the outcome moves prediction_dttm itself earlier.
     """
     from flair_benchmark.tasks._finalize import finalize_cohort
 
@@ -70,16 +66,36 @@ def test_finalize_cohort_always_stamps_a_feature_cutoff():
     cols = ["hospitalization_id", "hospitalization_join_id", "prediction_dttm"]
 
     out = finalize_cohort(df, cols, {"prediction_unit": "one-per-stay"})
-    assert "feature_cutoff_dttm" in out.columns
-    # default is the inclusive cutoff — unchanged behaviour for every task but T3
-    assert out["feature_cutoff_dttm"].to_list() == out["prediction_dttm"].to_list()
+    assert "feature_cutoff_dttm" not in out.columns
+    assert out["prediction_dttm"].to_list() == df["prediction_dttm"].to_list()
 
-    # a task that sets its own keeps it, even without listing it in OUTPUT_COLS
-    strict = df.with_columns(
-        (pl.col("prediction_dttm") - pl.duration(microseconds=1))
-        .alias("feature_cutoff_dttm"))
-    kept = finalize_cohort(strict, cols, {"prediction_unit": "one-per-stay"})
-    assert kept["feature_cutoff_dttm"].to_list() != kept["prediction_dttm"].to_list()
+
+@pytest.mark.parametrize("unit", ["one-per-stay", "one-per-window"])
+def test_finalize_cohort_row_order_is_fixed(unit):
+    """The same rows in any input order give the same cohort, row for row.
+
+    Upstream joins return rows in arbitrary order; a model fit on reordered rows
+    can differ, so an unsorted cohort made the baseline non-reproducible.
+    """
+    from flair_benchmark.tasks._finalize import finalize_cohort
+
+    df = pl.DataFrame({
+        "hospitalization_id": ["h3", "h1", "h2", "h1", "h3"],
+        "hospitalization_join_id": ["e3", "e1", "e2", "e1", "e3"],
+        "patient_id": ["p3", "p1", "p2", "p1", "p3"],
+        "prediction_dttm": [datetime(2020, 1, 3, 7), datetime(2020, 1, 2, 7),
+                            datetime(2020, 1, 1, 7), datetime(2020, 1, 1, 7),
+                            datetime(2020, 1, 4, 7)],
+    })
+    cols = ["hospitalization_id", "hospitalization_join_id", "prediction_dttm"]
+    meta = {"prediction_unit": unit}
+
+    ref = finalize_cohort(df, cols, meta)
+    for seed in range(5):
+        assert finalize_cohort(df.sample(fraction=1.0, shuffle=True, seed=seed),
+                               cols, meta).equals(ref)
+    keys = ref.select("hospitalization_join_id", "prediction_dttm").rows()
+    assert keys == sorted(keys)
 
 
 def test_at_least_one_live_task_acts_on_low_risk():
@@ -102,22 +118,22 @@ def test_at_least_one_live_task_acts_on_low_risk():
 
 
 def test_mimic_split_is_pinned_forever():
-    """C8: the MIMIC random split must never move again.
+    """The MIMIC split is fixed: patients ordered by sha256 of patient_id.
 
-    The deal is ordered by sha256 of the stay id (version-stable), replacing
-    pl.Expr.hash whose values polars documents as unstable across releases —
-    an upgrade would have silently re-dealt train/test (leakage for any model
-    trained on the old deal). This fixture freezes the expected assignment; if
-    it ever fails, the split changed and every existing MIMIC result is void.
+    This fixture freezes the exact assignment. It must never change; if it
+    fails, the split changed and every MIMIC result is void. (The split moved
+    from the encounter to the patient in docs/adr/0001, so MIMIC results from
+    before that change must be re-run.)
     """
     from flair_benchmark.cohort.stitch import assign_split
 
     ids = [f"g{i:02d}" for i in range(20)]
     df = pl.DataFrame({
         "hospitalization_join_id": ids,
+        "patient_id": ids,                     # one encounter per patient
         "admission_dttm": [BASE] * 20,
     })
-    out = assign_split(df, "mimic", None, None)
+    out = assign_split(df, "mimic")
     split = dict(zip(out["hospitalization_join_id"].to_list(),
                      out["split"].to_list()))
     assert sorted(k for k, v in split.items() if v == "test") == [
@@ -145,20 +161,24 @@ def test_comorbidity_join_coalesces_keys():
     assert 'how="full"' in src and "coalesce=True" in src
 
 
-def test_read_clif_config_requires_site(tmp_path):
+def test_read_flair_config_requires_site(tmp_path):
     """D6: a missing 'site' must fail loudly — a defaulted 'unknown' silently
-    applies the DATA_CUTOFF year filter to MIMIC's shifted dates and empties
+    applies the benchmark-window filter to MIMIC's shifted dates and empties
     the cohort."""
-    from flair_benchmark.cohort.clif import read_clif_config
+    import yaml
 
-    cfg = tmp_path / "clif_config.json"
-    cfg.write_text(json.dumps({"data_directory": "/tmp/x", "filetype": "parquet"}))
+    from flair_benchmark.cohort.clif import read_flair_config
+
+    full = {"site": "mimic", "data_directory": "/tmp/x", "filetype": "parquet",
+            "timezone": "US/Eastern", "output_directory": ".",
+            "use_snapshot": False, "snapshot_path": "./snap"}
+    cfg = tmp_path / "flair_config.yaml"
+    cfg.write_text(yaml.safe_dump({k: v for k, v in full.items() if k != "site"}))
     with pytest.raises(ValueError, match="site"):
-        read_clif_config(str(cfg))
+        read_flair_config(str(cfg))
 
-    cfg.write_text(json.dumps({"site": "mimic", "data_directory": "/tmp/x",
-                               "filetype": "parquet", "timezone": "US/Eastern"}))
-    assert read_clif_config(str(cfg))["site"] == "mimic"
+    cfg.write_text(yaml.safe_dump(full))
+    assert read_flair_config(str(cfg))["site"] == "mimic"
 
 
 def test_validate_taxonomy_rejects_bad_policy_values():
@@ -170,7 +190,7 @@ def test_validate_taxonomy_rejects_bad_policy_values():
     name = "icu_daily_ltach"
     good = {"name": name, "task_type": "binary", "task_class": "outcome",
             "temporal_pattern": "continuous", "prediction_unit": "one-per-window",
-            "clinical_threshold": 0.5, "clinical_action": "perform early tracheostomy",
+            "clinical_threshold": 0.5, "clinical_action": "LTAC transfer planning",
             "clinical_direction": "above", "report_mode": "continuous",
             "landmark_horizon": 30}
     _validate_taxonomy(name, good)                          # passes
@@ -186,3 +206,29 @@ def test_validate_taxonomy_rejects_bad_policy_values():
     wrong_name = {**good, "name": "icu_readmission"}
     with pytest.raises(ValueError, match="module filename"):
         _validate_taxonomy(name, wrong_name)
+
+
+def test_task_digest_covers_constants_file(monkeypatch, tmp_path):
+    """The whole of constants.py is hashed: changing a shared constant (here the
+    stitch gap) re-cuts every cohort, so it must move the digest."""
+    from pathlib import Path
+
+    from flair_benchmark import constants
+    from flair_benchmark.tasks import get_task
+
+    task = get_task("icu_readmission")
+    before = constants.task_script_sha256(task)
+    edited = tmp_path / "constants.py"
+    src = Path(constants.__file__).read_text()
+    assert "STITCH_TIME_INTERVAL_HOURS = 6" in src
+    edited.write_text(src.replace("STITCH_TIME_INTERVAL_HOURS = 6", "STITCH_TIME_INTERVAL_HOURS = 12"))
+    monkeypatch.setattr(constants, "__file__", str(edited))
+    assert constants.task_script_sha256(task) != before
+
+
+def test_dependency_versions_recorded():
+    from flair_benchmark.constants import dependency_versions
+
+    v = dependency_versions()
+    assert set(v) == {"clifpy_version", "polars_version"}
+    assert all(isinstance(x, str) and x for x in v.values())
