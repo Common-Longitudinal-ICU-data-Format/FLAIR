@@ -25,6 +25,8 @@ Used by: cohort/clif.py, cohort/encounter.py, tasks/*, cli.py `load-task`.
 
 from __future__ import annotations
 
+import contextlib
+
 import polars as pl
 
 from flair_benchmark.report._stats import suppress
@@ -50,6 +52,25 @@ def reset() -> None:
     _split.clear()
     _notes.clear()
     _counts.clear()
+
+
+@contextlib.contextmanager
+def muted():
+    """Run code that calls `record` without changing this build's flow diagram.
+
+    Table 1's site cohort block rebuilds the shared base cohort after the task's
+    build(); its steps would otherwise be appended to the task's attrition.
+    """
+    saved = (list(_steps), list(_outcomes), dict(_split), list(_notes), list(_counts))
+    try:
+        yield
+    finally:
+        reset()
+        _steps.extend(saved[0])
+        _outcomes.extend(saved[1])
+        _split.update(saved[2])
+        _notes.extend(saved[3])
+        _counts.extend(saved[4])
 
 
 def note(text: str) -> None:
