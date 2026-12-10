@@ -29,6 +29,10 @@ key (per-row prevalence and all per-row report metrics).
 
 These columns let `flair build-report` bin discrimination by window and
 join predictions back to the cohort without datetime arithmetic.
+
+Rows are returned sorted by (hospitalization_join_id, prediction_dttm,
+prediction_id), so the same cohort is always written in the same order and a
+model trained on it is reproducible.
 """
 
 from __future__ import annotations
@@ -74,4 +78,11 @@ def finalize_cohort(df: pl.DataFrame, output_cols: list[str], meta: dict) -> pl.
         id_parts.append(pl.col("patient_id").cast(pl.Utf8))
     id_parts.append(pl.col("window_number").cast(pl.Utf8))
     df = df.with_columns(pl.concat_str(id_parts, separator="-").alias("prediction_id"))
-    return df
+
+    # Fixed row order. Joins and group_bys upstream return rows in an arbitrary
+    # order, and a model fit on the same rows in a different order can differ
+    # (XGBoost hist sums, CV fold contents), so an unsorted cohort makes the
+    # baseline non-reproducible run to run. prediction_id is unique per row, so
+    # it breaks every tie.
+    order = [c for c in (block_key, "prediction_dttm", "prediction_id") if c in df.columns]
+    return df.sort(order)

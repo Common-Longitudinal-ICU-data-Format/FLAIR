@@ -12,15 +12,6 @@ def _dt(day: int, hour: int) -> datetime:
     return datetime(2020, 1, day, hour)
 
 
-@pytest.fixture(autouse=True)
-def _no_code_status(monkeypatch):
-    """Default: the site has no code_status table (everyone counts as full code)."""
-    monkeypatch.setattr(t3, "load_code_status",
-                        lambda *_a, **_k: pl.DataFrame(schema={
-                            "patient_id": pl.Utf8, "start_dttm": pl.Datetime("us"),
-                            "code_status_category": pl.Utf8}))
-
-
 def _audited(episodes: pl.DataFrame) -> pl.DataFrame:
     """Stubbed episodes with the detector's audit columns (nothing skipped
     unless the stub says so)."""
@@ -29,7 +20,7 @@ def _audited(episodes: pl.DataFrame) -> pl.DataFrame:
                                          "extubation_cancelled") if c not in episodes.columns)
 
 
-def _build_cases(monkeypatch, cases: dict, code_status: dict | None = None,
+def _build_cases(monkeypatch, cases: dict,
                  sentinel_only: tuple = (), skipped_unknown: tuple = (),
                  trach_ventilated: tuple = ()):
     """cases: join_id -> (death, discharge, reintubation_start | None).
@@ -94,12 +85,6 @@ def _build_cases(monkeypatch, cases: dict, code_status: dict | None = None,
     monkeypatch.setattr(t3, "load_respiratory_support", lambda *_a, **_k: resp)
     monkeypatch.setattr(t3, "detect_imv_episodes", lambda _: _audited(episodes))
     monkeypatch.setattr(t3, "encounter_attributes", lambda *_: attrs)
-    if code_status is not None:
-        cs = pl.DataFrame([{"patient_id": f"p_{j}", "start_dttm": t,
-                            "code_status_category": c}
-                           for j, entries in code_status.items() for t, c in entries],
-                          schema_overrides={"start_dttm": pl.Datetime("us")})
-        monkeypatch.setattr(t3, "load_code_status", lambda *_a, **_k: cs)
     strobe.reset()
     out = t3.build("unused.json")
     return out, strobe.steps(suppressed=False)
@@ -111,28 +96,30 @@ CASES = {
     "e_death": (_dt(1, 20), _dt(1, 21), None),        # died, not reintubated
     "e_ok": (None, _dt(3, 10), None),
     "e_censor": (None, _dt(1, 20), None),             # left alive before 24 h
-    "e_both": (_dt(1, 21), _dt(3, 10), _dt(1, 20)),
-    "e_comfort": (_dt(1, 15), _dt(1, 16), None),      # comfort care before extubation
-    "e_dni": (_dt(1, 18), _dt(1, 19), None),          # DNI: stays in, death = failure
-}
-CODE_STATUS = {
-    "e_comfort": [(datetime(2019, 12, 31, 8), "Full"), (_dt(1, 9), "AND")],
-    "e_dni": [(datetime(2019, 12, 31, 8), "DNR/DNI")],
+    "e_both": (_dt(1, 21), _dt(3, 10), _dt(1, 20)),   # reintubated, then died
+    "e_death2": (_dt(1, 18), _dt(1, 19), None),       # died, not reintubated
 }
 
 
-def test_t3_failure_is_reintubation_or_death_within_24h(monkeypatch):
-    out, _ = _build_cases(monkeypatch, CASES, CODE_STATUS)
+def test_t3_failure_is_reintubation_within_24h(monkeypatch):
+    out, _ = _build_cases(monkeypatch, CASES)
     labels = dict(zip(out["hospitalization_join_id"].to_list(),
                       out[t3.META["label_column"]].to_list()))
-    assert labels == {"e_reint": 1, "e_death": 1, "e_ok": 0, "e_both": 1, "e_dni": 1}
+    # reintubated then died is still a failure
+    assert labels == {"e_reint": 1, "e_ok": 0, "e_both": 1}
 
 
-def test_t3_only_comfort_care_before_extubation_excludes(monkeypatch):
-    out, _ = _build_cases(monkeypatch, CASES, CODE_STATUS)
+def test_t3_death_within_24h_without_reintubation_is_excluded(monkeypatch):
+    """Palliative death or failed extubation cannot be told apart, so a death
+    within 24 h without reintubation is neither an event nor a success."""
+    out, steps = _build_cases(monkeypatch, CASES)
     kept = set(out["hospitalization_join_id"].to_list())
-    assert "e_comfort" not in kept and "e_dni" in kept
+    assert not {"e_death", "e_death2"} & kept
     assert "e_censor" not in kept                     # outcome not observable
+    excluded = {s["reason"]: s.get("n_excluded_encounters") for s in steps if "reason" in s}
+    assert excluded[t3.FLOW["x_died_no_reintub"]] == 2
+    assert excluded[t3.FLOW["x_unobservable"]] == 1
+    assert not any("comfort" in str(s).lower() for s in steps)
 
 
 def test_t3_prediction_leads_the_extubation(monkeypatch):
@@ -436,41 +423,26 @@ def test_t3_drops_imv_episodes_shorter_than_min_imv_hours(monkeypatch):
     )
 
 
-def test_t3_outcome_box_separates_reintubation_death_and_success(monkeypatch):
+def test_t3_outcome_box_separates_reintubated_and_not(monkeypatch):
     from flair_benchmark.cohort import strobe
-    _build_cases(monkeypatch, CASES, CODE_STATUS)
+    _build_cases(monkeypatch, CASES)
     (box,) = strobe.outcomes(suppressed=False)
     assert box["categories"] == [
-        {"label": "Reintubated", "n_encounters": 2},                # e_reint, e_both
-        {"label": "Died without reintubation", "n_encounters": 2},  # e_death, e_dni
-        {"label": "Extubation success", "n_encounters": 1},         # e_ok
+        {"label": "Reintubated", "n_encounters": 2},       # e_reint, e_both
+        {"label": "Not reintubated", "n_encounters": 1},   # e_ok
     ]
 
 
-def test_t3_comfort_care_ordered_after_the_prediction_time_does_not_exclude(monkeypatch):
-    """Eligibility may use only what is known at prediction_dttm (5 min before
-    the extubation). An AND order charted in those last 5 minutes is not known
-    yet, so it cannot remove the patient; the death counts as a failure."""
-    ext = _dt(1, 10)
-    cases = {
-        "e_and_before_pred": (_dt(1, 15), _dt(1, 16), None),
-        "e_and_after_pred": (_dt(1, 15), _dt(1, 16), None),
-    }
-    code_status = {
-        "e_and_before_pred": [(ext - timedelta(minutes=6), "AND")],
-        "e_and_after_pred": [(ext - timedelta(minutes=2), "AND")],
-    }
-    out, _ = _build_cases(monkeypatch, cases, code_status)
-    labels = dict(zip(out["hospitalization_join_id"].to_list(),
-                      out[t3.META["label_column"]].to_list()))
-    assert labels == {"e_and_after_pred": 1}
-
-
-def test_t3_death_charted_at_the_extubation_time_is_a_failure(monkeypatch):
-    """A death stamped exactly at extubation_dttm is inside the window: a
-    failure, not an 'outcome not observable' exclusion."""
-    out, _ = _build_cases(monkeypatch, {"e_same_minute": (_dt(1, 10), _dt(1, 10), None)})
-    assert out[t3.META["label_column"]].to_list() == [1]
+def test_t3_death_charted_at_the_extubation_time_is_a_death_within_24h(monkeypatch):
+    """A death stamped exactly at extubation_dttm is inside the window, so it
+    is excluded as a death within 24 h, not as 'outcome not observable'."""
+    out, steps = _build_cases(monkeypatch, {
+        "e_same_minute": (_dt(1, 10), _dt(1, 10), None),
+        "e_alive": (None, _dt(5, 0), None),
+    })
+    excluded = {s["reason"]: s.get("n_excluded_encounters") for s in steps if "reason" in s}
+    assert excluded[t3.FLOW["x_died_no_reintub"]] == 1
+    assert out["hospitalization_join_id"].to_list() == ["e_alive"]
 
 
 def test_t3_reports_how_many_encounters_had_skipped_device_rows(monkeypatch):

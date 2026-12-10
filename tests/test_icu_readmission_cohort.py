@@ -7,7 +7,7 @@ Definition agreed for the paper (see docs/adr/0001-cohort-definitions.md):
     eligible: an ICU readmission is a ward -> ICU transfer.
   * Primary outcome: ICU readmission OR in-hospital death, any time later in the
     same hospitalization. Secondary: ICU readmission alone.
-  * Comfort care (allow natural death) in effect at the transfer -> excluded.
+  * Code status (comfort care included) is not used.
 
 Runs the real compute_readmission_timing on synthetic ADT histories (one stitched
 encounter per pattern); only the config, base cohort and encounter attributes are
@@ -67,32 +67,17 @@ CASES = {
     "discharged_from_icu": ([("icu", 0, 48)], None),
     "death_in_index_icu": ([("icu", 0, 48), ("ward", 48, 60)], 40),
     "short_index_icu": ([("icu", 0, 3), ("ward", 3, 96), ("icu", 96, 120)], None),
-    # --- code status (see CODE_STATUS below) ----------------------------------
-    "comfort_at_transfer": ([("icu", 0, 48), ("ward", 48, 96)], 90),
-    "comfort_after_transfer": ([("icu", 0, 48), ("ward", 48, 96)], 90),
-    "dnr_at_transfer": ([("icu", 0, 48), ("ward", 48, 96)], None),
-    "comfort_in_prior_admission": ([("icu", 0, 48), ("ward", 48, 96)], None),
-}
-
-# patient -> [(hours, code_status_category)]; CLIF code_status is patient-keyed
-CODE_STATUS = {
-    "comfort_at_transfer": [(2, "Full"), (30, "AND")],          # excluded
-    "comfort_after_transfer": [(2, "Full"), (60, "AND")],       # kept: changed later
-    "dnr_at_transfer": [(10, "DNR")],                           # kept: only AND excludes
-    "comfort_in_prior_admission": [(-500, "AND"), (5, "Full")],  # kept
 }
 
 # primary label: ICU readmission or in-hospital death
 EXPECTED_PRIMARY = {
     "icu_ward_icu": 1, "icu_ward_ed_icu": 1, "icu_ward_stepdown_icu": 1,
     "icu_ward_icu_end_in_icu": 1, "readmit_then_die": 1, "icu_ct_ward_icu": 1,
-    "death_on_ward": 1, "comfort_after_transfer": 1,
+    "death_on_ward": 1,
     "icu_ward_home": 0, "icu_ct_icu_ward": 0, "death_after_discharge": 0,
-    "dnr_at_transfer": 0, "comfort_in_prior_admission": 0,
 }
 # secondary label: ICU readmission alone
-EXPECTED_READMISSION_ONLY = {**EXPECTED_PRIMARY, "death_on_ward": 0,
-                             "comfort_after_transfer": 0}
+EXPECTED_READMISSION_ONLY = {**EXPECTED_PRIMARY, "death_on_ward": 0}
 
 
 def _adt() -> pl.DataFrame:
@@ -118,12 +103,6 @@ def _attrs() -> pl.DataFrame:
     }, schema_overrides={"death_dttm": pl.Datetime("us")})
 
 
-def _code_status() -> pl.DataFrame:
-    rows = [{"patient_id": f"p_{enc}", "start_dttm": _h(t), "code_status_category": c}
-            for enc, entries in CODE_STATUS.items() for t, c in entries]
-    return pl.DataFrame(rows)
-
-
 @pytest.fixture
 def built(monkeypatch):
     adt = _adt()
@@ -133,7 +112,6 @@ def built(monkeypatch):
     monkeypatch.setattr(t5, "base_icu_cohort", lambda _: (cohort, adt))
     monkeypatch.setattr(t5, "as_encounter_keyed", lambda df, *_a: df)
     monkeypatch.setattr(t5, "encounter_attributes", lambda *_: _attrs())
-    monkeypatch.setattr(t5, "load_code_status", lambda *_a, **_k: _code_status())
     strobe.reset()
     out = t5.build("unused.yaml")
     return out, strobe.steps()
@@ -177,16 +155,6 @@ def test_hours_to_event_are_measured_from_the_prediction_time(built):
     assert hours["icu_ward_home"] is None
 
 
-def test_comfort_care_at_the_transfer_is_excluded_and_only_comfort_care(built):
-    out, _ = built
-    kept = set(out["hospitalization_join_id"].to_list())
-    assert "comfort_at_transfer" not in kept
-    # a later change to comfort care is part of the outcome, not eligibility;
-    # DNR alone does not exclude; an earlier admission's status does not carry over
-    assert {"comfort_after_transfer", "dnr_at_transfer",
-            "comfort_in_prior_admission"} <= kept
-
-
 def test_outcome_box_reports_each_component(built):
     _out, _ = built
     (box,) = strobe.outcomes(suppressed=False)
@@ -205,7 +173,8 @@ def test_flow_lists_every_exclusion_in_plain_language_in_order(built):
     reasons = [s["reason"] for s in steps if "reason" in s]
     assert reasons == [t5.FLOW[k] for k in (
         "x_no_first_icu", "x_died_in_icu", "x_discharged_from_icu",
-        "x_short_icu", "x_not_ward", "x_comfort")]
+        "x_short_icu", "x_not_ward")]
+    assert not any("comfort" in str(s).lower() for s in steps)
     boxes = [s["box"] for s in steps if "box" in s]
     assert boxes == [t5.FLOW["cohort"]]
 
@@ -237,4 +206,4 @@ def test_the_drawn_diagram_matches_the_cohort_build_returned(built):
     assert f">{readmitted}<" in svg
     assert f">ICU readmission ({100 * readmitted / n:.1f}%)<" in svg
     assert f">{events - readmitted}<" in svg
-    assert "Code status was recorded for" in svg
+    assert "code status" not in svg.lower() and "comfort" not in svg.lower()

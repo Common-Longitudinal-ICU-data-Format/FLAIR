@@ -1,6 +1,6 @@
 # ADR 0001: Cohort, outcome and split definitions for the four FLAIR tasks
 
-Status: accepted (2026-12-07). One decision still open, listed at the end.
+Status: accepted (2026-12-07), revised 2026-12-09 (section 10). Open points are listed at the end.
 Terms are defined in [GLOSSARY.md](../../GLOSSARY.md).
 
 ## The rule every decision follows
@@ -19,7 +19,7 @@ is then evaluated on a population that cannot be identified when it would run.
 | Primary outcome | **ICU readmission or in-hospital death**, any time later in the same hospitalization (`label_icu_readmission_or_death`) | Window follows Rojas 2018 (Ann Am Thorac Soc). A ward death is the same failure, deterioration on the ward, in a patient who was not brought back. Excluding ward deaths needs post-prediction information. |
 | Secondary outcome | ICU readmission alone (`label_icu_readmission`) | Comparability with prior work. |
 | What counts as a readmission | Any ICU return after reaching the ward, including ward → step-down → ICU and ward → ED → ICU. | The patient deteriorated after the ward transfer. |
-| Comfort care | Excluded if the latest code status **in this encounter, at or before ICU discharge**, is comfort care / allow natural death (AND). DNR and DNI stay in. Missing code status counts as full code. Two orders at the same timestamp: comfort care wins. | Known at the prediction time. A comfort-care ward death is an expected death, not a failure. |
+| Code status | **Not used.** Comfort care does not exclude anyone. | Decided 2026-12-09 (section 10). |
 | Prediction time | First ICU discharge. | Unchanged. |
 
 The old "planned ICU return" and "died after ICU without readmission" exclusions
@@ -30,9 +30,10 @@ are gone. The first was replaced by ward-only eligibility. The second was leakag
 | | Decision | Why |
 |---|---|---|
 | Window | **24 h** primary. 48 h and 72 h only as secondary analyses. | 24 h failures are mostly airway and readiness failures, the ones the extubation decision can prevent. In Tanaka 2023 (Crit Care), 56% of reintubations happened in the first 24 h and 23% at 24–48 h. The paper reports that rescue NIV and high-flow use can delay reintubation past 24 h. |
-| Outcome | **Reintubation or death within 24 h.** | A death without reintubation is usually a DNI patient who failed. The old rule dropped these deaths, which used post-prediction information. |
-| Comfort care | A comfort-care extubation is excluded: AND in effect at the **prediction time** (5 min before the extubation). An order charted in the last 5 minutes does not exclude. DNR/DNI stay in. Missing = full code. | Only what is known when the model is asked may decide eligibility. |
-| Window edges | A death stamped at the extubation minute is inside the window (a failure). | Otherwise it would be dropped as "not observable". |
+| Outcome | **Reintubation within 24 h.** A patient reintubated and then dying is a failure. | Decided 2026-12-09 (section 10). |
+| Death within 24 h without reintubation | **Excluded**, neither an event nor a success. | The data cannot tell a palliative (comfort-care) death from a failed extubation. Limitation: the exclusion uses information from after the prediction time. |
+| Code status | **Not used.** Comfort care does not exclude anyone. | Decided 2026-12-09 (section 10). |
+| Window edges | A death stamped at the extubation minute is inside the window, so it is excluded as a death within 24 h. | Otherwise it would be dropped as "not observable". |
 | Death recorded before the extubation | Excluded under its own reason. Rare in the one site checked so far. | The row is a terminal extubation charted after the death, or the death time is date-only. The patient was not extubated alive. Before this rule these encounters sat under "Discharged alive within 24 h without reintubation". |
 | Fukuchi-style palliative proxy | Sensitivity analysis only. | Proxies guess intent from later events. |
 | Lead / minimum IMV | 5 min before extubation. First IMV ≥ 6 h. | Unchanged. |
@@ -94,8 +95,6 @@ training/test boxes. `flair load-task` writes them to `table1.json` and renders
   counts add up to a published total, a second count is withheld ("not shown")
   whenever exactly one is masked, so the masked one cannot be recovered by
   subtraction.
-- A footnote says how many encounters had a recorded code status, or that the
-  site has no code status records (then the comfort-care exclusion was not applied).
 - One diagram per site. The paper pools them in a table (TRIPOD-Cluster 10a).
 
 ## 7. CLIF 2.1 mCIDE conformance
@@ -113,8 +112,6 @@ value. Audited on 2026-12-07 against three sources, which agree on every list:
 
 | Rule | CLIF 2.1 table.column | Value(s) matched |
 |---|---|---|
-| Comfort care | `code_status.code_status_category` | `AND` only. No synonyms: mapping local wording to `AND` is the site ETL's job. |
-| Code status shape | `code_status` | `patient_id`, `start_dttm`, `code_status_category`. Any other shape stops the build. |
 | Locations | `adt.location_category` | All 12 values mapped. `ward` is the only eligible readmission destination. |
 | Death or hospice | `hospitalization.discharge_category` | `Expired`, `Hospice` |
 | LTAC discharge | `hospitalization.discharge_category` | `Long Term Care Hospital (LTACH)` (exact value, the old regex is gone) |
@@ -124,14 +121,13 @@ value. Audited on 2026-12-07 against three sources, which agree on every list:
 | Lab timing | `labs.lab_result_dttm` | Lab events are timed by the result ("when the lab results are available"), never the collection. |
 
 **Letter case and spaces never change a cohort.** CLIF 2.1 mixes capitals
-(`AND`, `IMV`), title case (`Expired`) and lower case (`icu`), and sites do not
+(`IMV`), title case (`Expired`) and lower case (`icu`), and sites do not
 always keep that case. Every rule compares through one function,
 `norm_category()` in `cohort/clif.py` (trim, then lowercase), so `Expired`,
 `expired` and ` EXPIRED ` are the same value.
 
 **Values CLIF 2.1 does not define.** The loaders run `check_mcide()` on
-`discharge_category`, `location_category`, `device_category` and
-`code_status_category`:
+`discharge_category`, `location_category` and `device_category`:
 
 - an unknown value (say `Deceased`) raises a warning that names it, and it counts as
   "other" in every rule
@@ -140,17 +136,10 @@ always keep that case. Every rule compares through one function,
   against a 3.0 extract would give zero LTAC discharges and no tracheostomy
   detection. This benchmark reads CLIF 2.1 until it is moved to 3.0 on purpose.
 
-**Two places where CLIF 2.1 is not consistent with itself.** The rules read
+**A place where CLIF 2.1 is not consistent with itself.** The rules read
 CLIF categories and flags only. Nothing is decided on a free-text name.
 
-1. *Comfort measures only.* The data dictionary says a comfort-measures-only
-   order maps to allow natural death (`AND`), and CLIF-MIMIC does that. The 2.1
-   CSV lists "Comfort Measures Only" as an example of `Other` (CLIF 3.0 moved it
-   to `and`). A site that followed the CSV keeps those patients in the cohort.
-   When `code_status_name` reads as comfort care and the category is not `AND`,
-   the run continues, raises a warning and prints a footnote on the diagram.
-   Nobody is excluded on the name.
-2. *T-piece.* The 2.1 CSV lists "T-Piece" as an example of `Trach Collar`.
+- *T-piece.* The 2.1 CSV lists "T-Piece" as an example of `Trach Collar`.
    CLIF-MIMIC files T-piece under `Other`. CLIF 3.0 gives it its own category.
    A T-piece on an endotracheal tube is a breathing trial: the tube is still in.
    Section 9 settles it without reading the device name: neither `Other` nor
@@ -167,9 +156,9 @@ CLIF categories and flags only. Nothing is decided on a free-text name.
 - **Stepwise counts in `table1.json` stay as they are.** The `attrition` list
   publishes the exact count after every step, so a masked `<10` exclusion can be
   recovered by subtraction. This is accepted. The final audit (2026-12-07)
-  found the same thing in three more places, all covered by this decision: an
-  exclusion row between two main boxes, the total in the code status footnote,
-  and the hospitalizations sub-count of the encounter box.
+  found the same thing in two more places, both covered by this decision: an
+  exclusion row between two main boxes, and the hospitalizations sub-count of
+  the encounter box.
 - **One count is closed, because no published step gives it away.** The
   training and test boxes withhold one arm's patient count ("not shown") when
   the count of test patients also in training is masked. Otherwise training
@@ -212,6 +201,18 @@ of four things:
   `Trach Collar` rows skipped, and off-ventilator rows cancelled by the window.
   If the cancelled count is large at a site, review a sample and revisit the
   window length.
+
+## 10. Decisions taken on 2026-12-09
+
+- **No comfort-care exclusion in any task.** Code status is not read, and the
+  comfort-care step is gone from the flow diagrams. `cohort/code_status.py` was
+  removed.
+- **Extubation failure is reintubation within 24 h.** A death within 24 h
+  without reintubation is excluded: the data cannot say whether it was a
+  palliative death or a failed extubation, so it is neither an event nor a
+  success. A reintubated patient who then dies is a failure.
+- **ICU readmission keeps the composite outcome** (readmission or in-hospital
+  death), with readmission alone as the secondary label.
 
 ## Open
 

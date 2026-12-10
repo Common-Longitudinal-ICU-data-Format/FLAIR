@@ -7,6 +7,10 @@ recorded steps, so the diagram cannot disagree with the cohort.
 
 These four examples were drawn from a 10,000-admission synthetic dataset. The
 counts show the layout only. Counts below 10 print as `<10`.
+The readmission and extubation examples were drawn before the 2026-12-09
+change: they still show the comfort-care step, and the extubation outcome box
+now reads Reintubated / Not reintubated, with deaths within 24 h without
+reintubation excluded.
 
 | Task | Example |
 |---|---|
@@ -72,9 +76,6 @@ be recovered by subtraction. The cohort itself (`cohort.parquet`) is written to
 |---|---|---|
 | `... has values that are not CLIF 2.1 mCIDE ...` | A category value is not in the CLIF 2.1 list. It counts as "other" in every rule. | Fix the mapping in the site ETL, then re-run. |
 | `ValueError: ... uses CLIF 3 names ...` | The extract uses CLIF 3.0 category names. The run stops. | Build from a CLIF 2.1 extract. |
-| `no code_status table at this site` | The comfort-care exclusion was not applied. The diagram says so in a footnote. | Add the CLIF `code_status` table if the site has it. |
-| `code_status is not CLIF 2.1: missing ...` | The table lacks `patient_id`, `start_dttm` or `code_status_category`. The run stops. | Reshape the table to CLIF 2.1. |
-| `code_status has records named as comfort care that are not coded AND` | Comfort-measures-only orders are filed under another category, so those patients are not excluded. | Map them to `AND` in the site ETL. |
 | `ValueError: respiratory_support has no tracheostomy column` | The CLIF `tracheostomy` flag is the only way a tracheostomy is identified. The run stops. | Add the column (CLIF 2.1 requires it). |
 | `respiratory_support has Trach Collar rows but the tracheostomy flag is never 1` | Tracheostomy patients cannot be identified and may be counted as extubations. The diagram says so in a footnote. | Fill the `tracheostomy` flag in the site ETL. |
 | `ValueError: assign_split(site='mimic') splits by patient and needs a non-null patient_id ...` | MIMIC is split by patient, and a row has no `patient_id`. The run stops. | Fix the missing `patient_id` in the extract. |
@@ -82,7 +83,7 @@ be recovered by subtraction. The cohort itself (`cohort.parquet`) is written to
 | `ValueError: assign_split orders encounters by ... and N encounters have none` | A date-split site has encounters with no date to order them by. The run stops. | Report it. This points to a bug upstream of the split. |
 
 Letter case and surrounding spaces in category values do not matter
-(`expired`, `ICU` and ` AND ` are read as the CLIF values).
+(`expired`, `ICU` and ` IMV ` are read as the CLIF values).
 
 ## Where the rules are written down
 
@@ -92,7 +93,7 @@ Letter case and surrounding spaces in category values do not matter
 - Tests that pin the rules: `tests/test_icu_readmission_cohort.py`,
   `tests/test_extubation_failure_label.py`, `tests/test_daily_cohort_flow.py`,
   `tests/test_flow_diagram.py`, `tests/test_point_in_time.py`,
-  `tests/test_code_status.py`, `tests/test_clif_mcide.py`
+  `tests/test_clif_mcide.py`
 
 ## Features must be cut at the prediction time
 

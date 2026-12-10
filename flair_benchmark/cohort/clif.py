@@ -205,7 +205,6 @@ _CLIF_3_NAMES = {
         "snf", "acute_ip_rehab", "ltach", "acute_care_hosp", "group_home",
         "chemical_dependency", "ama", "assisted_living", "still_admitted",
         "mental_health_hosp"},
-    ("code_status", "code_status_category"): {"dnr_or_dni", "dnar_or_dni", "presume_full"},
     ("adt", "location_category"): {"l_and_d"},
     ("respiratory_support", "device_category"): {
         "hfnc", "face_mask", "trach_collar", "t_piece", "nasal_cannula", "blow_by",

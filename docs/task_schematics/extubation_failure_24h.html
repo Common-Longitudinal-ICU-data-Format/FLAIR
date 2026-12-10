@@ -28,15 +28,14 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
 </div></div>
 
 <div class="wrap">
-  <h1>Extubation Failure (Reintubation or Death) within 24 Hours</h1>
+  <h1>Extubation Failure (Reintubation) within 24 Hours</h1>
   <p class="kind">Episode task. One prediction per stay.</p>
 
   <p class="lead">
     Five minutes before the first confirmed extubation, predict whether the
-    patient will be reintubated or die in the 24 hours after it. A death without
-    reintubation is a failure (often a DNI patient who is not reintubated);
-    comfort-care extubations are excluded up front by the code status in effect
-    at the prediction time. One prediction per hospitalization, anchored at a
+    patient will be reintubated in the 24 hours after it. A death within 24 hours
+    without reintubation is excluded: the data cannot tell a palliative death
+    from a failed extubation. Code status is not used. One prediction per hospitalization, anchored at a
     single per-encounter event: <code>prediction_dttm = t_extub − 5 min</code>,
     which is also the data boundary (data at or before it may be used, nothing after),
     while the 24h label window is measured from <code>t_extub</code> itself. Only the
@@ -129,14 +128,14 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
     <dd>\((t_{\text{extub}}^i,\, t_{\text{extub}}^i + 24\text{h}]\).</dd>
     <dt>Label (label_extubation_failure_24h)</dt>
     <dd>
-      \[ y_i = \mathbb{1}\!\left[ t_{\text{reint}}^i \in (t_{\text{extub}}^i,\, t_{\text{extub}}^i + 24\text{h}]
-        \ \vee\ t_{\text{death}}^i \in [t_{\text{extub}}^i,\, t_{\text{extub}}^i + 24\text{h}] \right]. \]
+      \[ y_i = \mathbb{1}\!\left[ t_{\text{reint}}^i \in (t_{\text{extub}}^i,\, t_{\text{extub}}^i + 24\text{h}] \right]. \]
     </dd>
     <dt>Observability end</dt>
     <dd>\(t_{\mathrm{obs\_end}}^i = \min(t_{\text{death}}^i,\, t_{\text{disch}}^i)\) (null death skipped; not a coalesce, since a patient-level death can post-date discharge).</dd>
     <dt>Cohort retention</dt>
     <dd>
-      Keep the row iff
+      Drop the row if \(y_i = 0\) and \(t_{\text{death}}^i \in [t_{\text{extub}}^i,\, t_{\text{extub}}^i + 24\text{h}]\)
+      (palliative death or failure cannot be told apart). Of the rest, keep the row iff
       \[ y_i = 1 \ \vee\ t_{\mathrm{obs\_end}}^i \ge t_{\text{extub}}^i + 24\text{h}. \]
       A patient discharged alive less than 24h after extubation without reintubation
       has an <em>unobserved</em> outcome; treating it as \(y_i=0\) would inject
@@ -152,8 +151,8 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
     <li>First IMV episode lasts \(\ge\) <code>MIN_IMV_HOURS = 6</code> hours (<code>episode_end_dttm − episode_start_dttm</code>): a brief peri-procedural intubation is not the weaning decision this task models. The 15/30-minute consensus windows below are artifact filters, not a cohort criterion. An encounter whose first episode fails this is excluded; its later episodes are not used.</li>
     <li><strong>Exclude</strong> pre-existing tracheostomy (<code>is_pre_existing_trach</code>).</li>
     <li><strong>Exclude</strong> first episode closed by a trach sentinel (±1 min tolerance via <code>TRACH_CLOSURE_TOLERANCE_MIN = 1</code>; <code>_drop_trach_closed</code>). The encounter is excluded, not moved on to its next episode.</li>
-    <li><strong>Exclude</strong> a death recorded before the extubation (<code>death_dttm &lt; extubation_dttm</code>): a terminal extubation charted after the death, or a date-only death time. A death at the extubation minute stays in and is a failure.</li>
-    <li><strong>Exclude</strong> comfort-care extubation: code status comfort care / allow natural death (AND) in effect at <code>prediction_dttm</code>, in this encounter (<code>cohort/code_status.py</code>). DNR/DNI patients stay in; missing code status counts as full code.</li>
+    <li><strong>Exclude</strong> a death recorded before the extubation (<code>death_dttm &lt; extubation_dttm</code>): a terminal extubation charted after the death, or a date-only death time.</li>
+    <li><strong>Exclude</strong> death within 24h of extubation without reintubation (including a death at the extubation minute): a palliative death and a failed extubation cannot be told apart.</li>
     <li><strong>Exclude</strong> unobservable outcome (discharged alive &lt;24h post-extubation, not reintubated).</li>
   </ul>
 
@@ -203,7 +202,8 @@ flowchart TD
   trach["_drop_trach_closed<br/>trach row within ±1min of episode_end"]
   pred["t_extub = first extubation<br/>= episode_end_dttm of episode₁<br/>prediction_dttm<br/>= t_extub − 5 min"]
   reint["join reintubation<br/>= episode_start_dttm of episode₂ (left join)"]
-  lab["label = reintubated OR died within 24h"]
+  lab["label = reintubated within 24h"]
+  died{"died within 24h<br/>without reintubation?"}
   decide{"label = 1,<br/>OR obs_end ≥ t_extub + 24h?"}
   split["train/test split<br/>(temporal; random 75/25 for site=mimic)"]
   out(["output parquet<br/>(label_extubation_failure_24h,<br/>prediction_dttm, extubation_dttm,<br/>split)"])
@@ -212,16 +212,16 @@ flowchart TD
   xpre["EXCLUDE: pre-existing trach<br/>OR no confirmed extubation"]
   xtrach["EXCLUDE: trach-closed first episode<br/>(decannulation ≠ extubation)"]
   xdead["EXCLUDE: death recorded<br/>before the extubation"]
-  xpall["EXCLUDE: comfort-care extubation<br/>(code status AND at prediction time)"]
+  xpall["EXCLUDE: died within 24h<br/>without reintubation"]
   xamb["EXCLUDE: ambiguous censoring<br/>(discharged alive &lt;24h post-extub,<br/>no death, no reintub)"]
-  raw --> cohort --> loadresp --> detect --> filter --> trach --> pred --> reint --> lab --> decide
+  raw --> cohort --> loadresp --> detect --> filter --> trach --> pred --> reint --> lab --> died -->|no| decide
   decide -->|yes| split --> out
   cohort -.-> xicu
   detect -.-> ximv
   filter -.-> xpre
   trach -.-> xtrach
   reint -.->|death before extubation| xdead
-  pred -.->|comfort care| xpall
+  died -.->|yes| xpall
   decide -.->|censored| xamb
   classDef excl fill:#fbeaea,stroke:#cc6666,stroke-dasharray:4 3,color:#933;
   classDef outc fill:#e6f6ec,stroke:#3a8a63,stroke-width:2px;
@@ -247,8 +247,8 @@ flowchart TD
     <li>Extract second-episode starts as \(t_{\text{reint}}^i\) = <code>episode_start_dttm</code> where <code>episode_index = 2</code> (left join; null if none).</li>
     <li>Join encounter-level \(t_{\text{death}}^i\) and \(t_{\text{disch}}^i\).</li>
     <li>Drop encounters whose death is recorded before the extubation.</li>
-    <li>Drop comfort-care extubations (code status AND in effect at <code>prediction_dttm</code>).</li>
-    <li>Compute \(y_i = \mathtt{\_reintub} \lor \mathtt{\_died}\).</li>
+    <li>Compute \(y_i = \mathtt{\_reintub}\).</li>
+    <li>Drop deaths within 24h without reintubation.</li>
     <li>Drop unobservable outcomes (the diamond).</li>
     <li>Set <code>prediction_dttm =</code> \(t_{\text{extub}}^i - 5\text{min}\); carry \(t_{\text{extub}}^i\) as <code>extubation_dttm</code> so the lead is auditable from the cohort alone. <code>prediction_dttm</code> is the prediction time and the data boundary.</li>
     <li>Apply the train/test split (temporal; random 75/25 for <code>site="mimic"</code>), keyed on \(t_{\text{pred}}^i\); select <code>OUTPUT_COLS</code>; persist as parquet.</li>
@@ -373,7 +373,7 @@ flowchart TD
   <ul>
     <li>Validation of a withhold-extubation policy — see the limitation above.</li>
     <li>Second-, third-, and later-extubation decision points.</li>
-    <li>Death without reintubation as a failure mode (dropped to exclude palliative extubations).</li>
+    <li>Death without reintubation as a failure mode (excluded: a palliative death cannot be told apart from a failure).</li>
     <li>Non-invasive ventilation (NIV) as a failure mode (currently only reintubation counts).</li>
     <li>A continuous variant predicting extubation failure ahead of the actual extubation.</li>
     <li>Curated drug-list or ventilator-mode feature design.</li>

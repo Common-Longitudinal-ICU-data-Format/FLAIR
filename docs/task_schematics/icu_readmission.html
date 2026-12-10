@@ -35,7 +35,7 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
     At the end of a patient's first ICU stay, when the patient is transferred to a
     ward, predict whether the patient will return to the ICU or die later in the
     <em>same</em> hospitalization. Readmission is read from the CLIF ADT location
-    history, death from the death time, and comfort care from the code status.
+    history and death from the death time. Code status is not used.
     ICU&rarr;Procedural/Radiology/Dialysis&rarr;ICU trips are merged into one ICU stay.
     The first merged ICU group is the index stay and the prediction time is its end.
     Only patients whose first destination after the ICU is a Ward are eligible.
@@ -124,15 +124,12 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
     <li><strong>Transferred to step-down or another non-ward unit</strong>: the first destination after the ICU
       (<code>first_destination</code>, ignoring procedure trips) must be a regular Ward. The task models a
       ward-to-ICU transfer, the decision at ICU discharge to a ward.</li>
-    <li><strong>Comfort care (allow natural death) at ICU discharge</strong>: the latest code status recorded in
-      this hospitalization at or before the ICU discharge (<code>cohort/code_status.py</code>). DNR/DNI patients
-      stay in; missing code status counts as full code. Known at the prediction time, so no leakage.</li>
   </ol>
   <p>Outcome box: ICU readmission / died in hospital without readmission / discharged alive.
     Split: temporal 75/25 at non-MIMIC sites; random by patient at MIMIC.</p>
 
   <h3>CLIF tables and categories used</h3>
-  <p>Task T5 reads four CLIF v2.1 tables (<code>code_status</code> only for the comfort-care exclusion). The entire readmission signal is the
+  <p>Task T5 reads three CLIF v2.1 tables. The entire readmission signal is the
     <code>adt.location_category</code> sequence; <code>hospitalization</code> and
     <code>patient</code> provide cohort filters, the death timestamp, and
     demographics.</p>
@@ -141,7 +138,6 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
     <tbody>
       <tr><td><code>hospitalization</code></td><td>—</td><td>cohort/demographics join; <code>age_at_admission</code>, valid dates</td></tr>
       <tr><td><code>patient</code></td><td>—</td><td>demographics join; <code>death_dttm</code> for the death exclusion and the death component of the label</td></tr>
-      <tr><td><code>code_status</code></td><td><code>code_status_category</code></td><td>comfort care (AND) at ICU discharge excludes</td></tr>
       <tr><td><code>adt</code></td><td><code>location_category</code></td><td>normalized into ICU / Ward / ER / Procedural / Radiology / Dialysis / Other; sole readmission signal</td></tr>
     </tbody>
   </table>
@@ -157,14 +153,13 @@ mermaid.initialize({ startOnLoad: true, theme: 'base', flowchart: { htmlLabels: 
   <div class="diagram">
     <pre class="mermaid">
 flowchart TD
-  raw["raw CLIF tables<br/>(hospitalization, patient, ADT, code status)"]
+  raw["raw CLIF tables<br/>(hospitalization, patient, ADT)"]
   cohort["adult ICU cohort<br/>(age ≥ 18; ≥ 1 ICU ADT)"]
   timing["compute_readmission_timing<br/>map locations, drop allowed ICU gaps,<br/>first destination, first post-Ward ICU return"]
   death{"death in 1st ICU?"}
   post{"no ADT after 1st ICU?"}
   short{"1st ICU stay &lt; 24h?"}
   ward{"first destination<br/>a Ward?"}
-  comfort{"comfort care (AND)<br/>at ICU discharge?"}
   label["label = 1 iff later ICU return<br/>or in-hospital death"]
   window["prediction_dttm = ICU₁ end"]
   split["train/test split<br/>(by date, or by patient for site=mimic)"]
@@ -174,24 +169,22 @@ flowchart TD
   xpost["EXCLUDE: discharged from hospital<br/>directly from the ICU"]
   xshort["EXCLUDE: short stay (&lt;24h)"]
   xward["EXCLUDE: step-down or<br/>another non-ward unit"]
-  xcomfort["EXCLUDE: comfort care"]
   raw --> cohort --> timing --> death
-  death -->|no| post -->|no| short -->|no| ward -->|yes| comfort -->|no| label --> window --> split --> out
+  death -->|no| post -->|no| short -->|no| ward -->|yes| label --> window --> split --> out
   cohort -.-> xicu
   death -.->|yes| xdeath
   post -.->|yes| xpost
   short -.->|yes| xshort
   ward -.->|no| xward
-  comfort -.->|yes| xcomfort
   classDef excl fill:#fbeaea,stroke:#cc6666,stroke-dasharray:4 3,color:#933;
   classDef outc fill:#e6f6ec,stroke:#3a8a63,stroke-width:2px;
-  class xicu,xdeath,xpost,xshort,xward,xcomfort excl
+  class xicu,xdeath,xpost,xshort,xward excl
   class out outc
     </pre>
     <p class="caption">Build pipeline for T5. Solid arrows: main flow. Dashed red
       arrows: exclusions. The diamonds gate encounters on death in the ICU, no ADT
-      after the first ICU stay, short stay, a first destination other than a Ward, and
-      comfort care at ICU discharge. Every gate uses information known at the
+      after the first ICU stay, short stay, and a first destination other than a
+      Ward. Every gate uses information known at the
       prediction time. The label is 1 for a later ICU stay after the Ward or an
       in-hospital death.</p>
   </div>
@@ -201,7 +194,7 @@ flowchart TD
     <li>Apply adult-ICU cohort filters (age, valid admission/discharge, ≥1 ICU ADT).</li>
     <li><code>compute_readmission_timing(adt, require_ward_return=True)</code>: map locations, merge equivalent-location runs, drop allowed procedural/radiology/dialysis gaps bracketed by ICU and re-merge, keep the first ICU timing, read <code>first_destination</code>, select the first later ICU after a Ward, and flag <code>has_post_index_adt</code>.</li>
     <li>Inner-join timing into the cohort (drops encounters with no first ICU stay).</li>
-    <li>Apply the exclusions, in order: death during the first ICU stay, no ADT after the first ICU stay, first ICU stay &lt; <code>MIN_ICU_STAY_HOURS</code> (24h), first destination not a Ward, comfort care (AND) at ICU discharge.</li>
+    <li>Apply the exclusions, in order: death during the first ICU stay, no ADT after the first ICU stay, first ICU stay &lt; <code>MIN_ICU_STAY_HOURS</code> (24h), first destination not a Ward.</li>
     <li>Label \(y_i = 1\) for a later ICU return (<code>second_icu_start_time</code>) or an in-hospital death after ICU discharge. <code>label_icu_readmission</code> keeps readmission alone.</li>
     <li>Set <code>prediction_dttm = ICU₁ end</code> (the prediction time and the data boundary).</li>
     <li>Assign the train/test split (by date, and at random by patient for <code>site="mimic"</code>), select <code>OUTPUT_COLS</code>, persist as parquet.</li>
@@ -245,8 +238,7 @@ flowchart TD
     first ICU stay means the patient left the hospital from the ICU and could not be
     readmitted. A first ICU stay shorter than 24h is too brief to have produced the
     ICU-discharge decision the prediction is anchored on. A first destination other
-    than a Ward is a different decision. Comfort care at ICU discharge means a return
-    to the ICU is not a goal of care. Each rule uses only what is known at the
+    than a Ward is a different decision. Each rule uses only what is known at the
     prediction time. An in-hospital death after the transfer is not excluded. It is
     the same clinical failure as a readmission, seen in a patient who was not brought
     back, so it counts as an event. Excluding it would use information from after the

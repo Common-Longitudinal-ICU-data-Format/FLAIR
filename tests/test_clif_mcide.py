@@ -23,7 +23,6 @@ import polars as pl
 import pytest
 import yaml
 
-from flair_benchmark.cohort import code_status as cs
 from flair_benchmark.cohort.clif import check_mcide
 from flair_benchmark.cohort.events import (
     LOCATION_MAPPING,
@@ -38,9 +37,6 @@ SCHEMAS = Path(clifpy.__file__).parent / "schemas" / "2.1"
 # Copied from github.com/Common-Longitudinal-ICU-data-Format/CLIF, tag v2.1.0,
 # mCIDE/<table>/*.csv, first column. Spelling and letter case are CLIF's.
 GITHUB_V2_1 = {
-    ("code_status", "code_status_category"): [
-        "DNR", "DNAR", "UDNR", "DNR/DNI", "DNAR/DNI", "DNI_only", "AND", "Full",
-        "Presume Full", "Other"],
     ("adt", "location_category"): [
         "ed", "ward", "stepdown", "icu", "procedural", "l&d", "hospice", "psych",
         "rehab", "radiology", "dialysis", "other"],
@@ -79,37 +75,6 @@ def test_clifpy_lists_the_same_values_as_the_clif_github_csv(table, column):
     assert _values(table, column) == set(GITHUB_V2_1[(table, column)])
 
 
-def test_comfort_care_is_exactly_the_clif_category_AND():
-    assert cs.COMFORT_CARE_CATEGORY == "AND"
-    assert cs.COMFORT_CARE_CATEGORY in _values("code_status", "code_status_category")
-
-
-def test_every_other_clif_code_status_keeps_the_patient_in_the_cohort():
-    from datetime import datetime
-    others = sorted(_values("code_status", "code_status_category") - {"AND"})
-    rows = pl.DataFrame({"patient_id": others,
-                         "admission_dttm": [datetime(2020, 1, 1)] * len(others),
-                         "at": [datetime(2020, 1, 3)] * len(others)})
-    status = pl.DataFrame({"patient_id": others,
-                           "start_dttm": [datetime(2020, 1, 2)] * len(others),
-                           "code_status_category": others})
-    out = cs.flag_comfort_care(rows, status, at="at", since="admission_dttm")
-    assert out["comfort_care"].to_list() == [False] * len(others)
-    assert out["code_status_recorded"].to_list() == [True] * len(others)
-
-
-def test_code_status_is_read_in_the_clif_shape_only(monkeypatch):
-    """CLIF 2.1 code_status is keyed on patient_id with start_dttm. A table in
-    another shape is a non-conforming extract and stops the build."""
-    assert {"patient_id", "start_dttm", "code_status_category"} <= _columns("code_status")
-    from datetime import datetime
-    wrong = pl.DataFrame({"hospitalization_id": ["h1"], "recorded_dttm": [datetime(2020, 1, 1)],
-                          "code_status_category": ["AND"]})
-    monkeypatch.setattr("flair_benchmark.cohort.clif._load", lambda *_a, **_k: wrong)
-    with pytest.raises(ValueError, match="CLIF 2.1"):
-        cs.load_code_status({}, ["p1"])
-
-
 def test_every_clif_location_category_is_mapped_and_nothing_else():
     assert set(LOCATION_MAPPING) == _values("adt", "location_category")
 
@@ -134,15 +99,6 @@ def test_lab_events_are_timed_by_the_result_not_the_collection():
 # ---------------------------------------------------------------------------
 # Letter case and stray spaces
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("written", ["AND", "and", "And", "  AND  "])
-def test_comfort_care_is_matched_whatever_the_letter_case(written):
-    rows = pl.DataFrame({"patient_id": ["p"], "admission_dttm": [_t(1)], "at": [_t(3)]})
-    status = pl.DataFrame({"patient_id": ["p"], "start_dttm": [_t(2)],
-                           "code_status_category": [written]})
-    out = cs.flag_comfort_care(rows, status, at="at", since="admission_dttm")
-    assert out["comfort_care"].to_list() == [True]
 
 
 @pytest.mark.parametrize("icu,ward", [("icu", "ward"), ("ICU", "Ward"), (" icu ", " WARD ")])
@@ -197,34 +153,9 @@ def test_a_value_outside_clif_is_named_in_a_warning():
     ("hospitalization", "discharge_category", "ltach"),
     ("respiratory_support", "device_category", "trach_collar"),
     ("adt", "location_category", "l_and_d"),
-    ("code_status", "code_status_category", "dnr_or_dni"),
 ])
 def test_a_clif_3_extract_is_refused(table, column, clif3):
     """CLIF 3.0 renamed these values. Matching 2.1 names against a 3.0 extract
     would give, for example, zero LTAC discharges. Stop instead."""
     with pytest.raises(ValueError, match="CLIF 3"):
         check_mcide(pl.DataFrame({column: [clif3]}), table, column)
-
-
-# ---------------------------------------------------------------------------
-# Comfort care filed under another category
-# ---------------------------------------------------------------------------
-
-
-def test_comfort_care_named_but_not_coded_AND_is_reported(monkeypatch):
-    """The CLIF dictionary says comfort-measures-only orders map to AND, but the
-    2.1 CSV lists 'Comfort Measures Only' as an example of 'Other'. A site that
-    followed the CSV keeps those patients in the cohort; say so."""
-    from flair_benchmark.cohort import strobe
-
-    raw = pl.DataFrame({
-        "patient_id": ["p1", "p2", "p3"],
-        "start_dttm": [_t(1)] * 3,
-        "code_status_name": ["Comfort Measures Only", "Full Code", "Allow Natural Death"],
-        "code_status_category": ["Other", "Full", "AND"],
-    })
-    monkeypatch.setattr("flair_benchmark.cohort.clif._load", lambda *_a, **_k: raw)
-    strobe.reset()
-    with pytest.warns(UserWarning, match="comfort care.*not.*AND"):
-        cs.load_code_status({}, ["p1", "p2", "p3"])
-    assert any("comfort care" in n for n in strobe.flow()["notes"])

@@ -21,8 +21,7 @@ Eligibility (every criterion is known at the prediction time):
   4. First ICU stay >= MIN_ICU_STAY_HOURS (24 h).
   5. First destination after the ICU is a WARD. Step-down, ED and other units
      are not eligible: an ICU readmission is defined as a ward -> ICU transfer.
-  6. Not on comfort care (allow natural death) at the transfer
-     (cohort/code_status.py).
+  Code status (including comfort care) is not used.
 
 Outcome (any time after the transfer, same hospitalization):
   label_icu_readmission_or_death  1 = ICU readmission (an ICU stay after the
@@ -44,11 +43,6 @@ from __future__ import annotations
 import polars as pl
 
 from flair_benchmark.cohort.clif import base_icu_cohort, read_flair_config
-from flair_benchmark.cohort.code_status import (
-    flag_comfort_care,
-    load_code_status,
-    note_code_status_coverage,
-)
 from flair_benchmark.cohort.encounter import as_encounter_keyed, encounter_attributes
 from flair_benchmark.cohort.events import compute_readmission_timing
 from flair_benchmark.cohort.stitch import assign_split, split_rule
@@ -65,7 +59,6 @@ FLOW = {
     "x_discharged_from_icu": "Discharged from hospital directly from the ICU",
     "x_short_icu": f"First ICU stay shorter than {MIN_ICU_STAY_HOURS} h",
     "x_not_ward": "Transferred to step-down or another non-ward unit",
-    "x_comfort": "Comfort care at ICU discharge",
     "cohort": "ICU survivors transferred to a ward",
     "outcomes": "Outcome during the same hospitalization",
 }
@@ -93,8 +86,7 @@ META = {
     "prediction_window": None,
     "cohort_description": (
         "Adults (age >= 18) who survived a first ICU stay of >= 24 h and were "
-        "transferred from the ICU to a ward, not on comfort care at the "
-        "transfer; predicted at the transfer. Outcome: ICU readmission (an ICU "
+        "transferred from the ICU to a ward; predicted at the transfer. Outcome: ICU readmission (an ICU "
         "stay after the ward) or in-hospital death, any time later in the same "
         "hospitalization. ICU->procedure/radiology/dialysis->ICU trips are "
         "merged into one stay."
@@ -111,7 +103,6 @@ META = {
         "discharged from the hospital directly from the ICU",
         "first ICU stay < 24 hours",
         "first destination after the ICU is step-down, ED or another non-ward unit",
-        "comfort care (allow natural death) at ICU discharge",
     ],
     "evaluation_metrics": ["auroc", "auprc", "accuracy", "precision", "recall",
                            "f1", "specificity", "npv"],
@@ -155,17 +146,7 @@ def build(flair_config: str) -> pl.DataFrame:
         .pipe(record, f"First ICU stay ≥ {MIN_ICU_STAY_HOURS} h",
               reason=FLOW["x_short_icu"])
         .filter(pl.col("first_destination") == "Ward")
-        .pipe(record, "Transferred from the ICU to a ward", reason=FLOW["x_not_ward"])
-    )
-
-    # Comfort care in effect at the transfer (status recorded during this
-    # encounter, at or before the end of the first ICU stay).
-    status = load_code_status(cfg, cohort["patient_id"].cast(pl.Utf8).unique().to_list())
-    cohort = (
-        flag_comfort_care(cohort, status, at="first_icu_end_time", since="admission_dttm")
-        .pipe(note_code_status_coverage, table_present=status.height > 0)
-        .filter(~pl.col("comfort_care"))
-        .pipe(record, "Not on comfort care at the transfer", reason=FLOW["x_comfort"],
+        .pipe(record, "Transferred from the ICU to a ward", reason=FLOW["x_not_ward"],
               box=FLOW["cohort"])
     )
 
