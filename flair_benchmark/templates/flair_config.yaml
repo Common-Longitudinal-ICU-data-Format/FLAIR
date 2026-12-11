@@ -17,4 +17,4 @@ output_directory: .
 #   use_snapshot: yes  reuse the snapshot at snapshot_path; the run stops if
 #                      there is none.
 use_snapshot: no
-snapshot_path: ./sitename_flair_v0.0.2
+snapshot_path: ./sitename_flair_v0.0.1

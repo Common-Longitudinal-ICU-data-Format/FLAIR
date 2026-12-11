@@ -14,8 +14,13 @@ day t is exactly the cohort a deployed model would score on day t.
 
 THE NUMBERS. That is the whole file:
 
-    auroc                  ranking, pair-weighted across landmarks (Heagerty &
-                           Zheng 2005 — the time-varying / dynamic AUC)
+    auroc                  ranking: a cumulative/dynamic AUC at each landmark
+                           (cases = the stay's eventual outcome, controls =
+                           the rest of that landmark's risk set), pooled with
+                           weights proportional to its case-control pairs
+                           (Heagerty & Zheng 2005 concordance summary). The
+                           weighting is theirs; their summary is defined on the
+                           incident/dynamic AUC, ours on cumulative/dynamic.
     auprc                  ranking under class imbalance, case-weighted
     brier                  accuracy of the probabilities themselves
     calibration_slope      do the probabilities spread right (1.0 = yes)
@@ -73,8 +78,10 @@ METRICS = ("auroc", "auprc", "brier", "calibration_slope",
            "calibration_intercept", "mean_predicted", "observed_rate")
 
 _METHOD = (
-    "pooled dynamic AUC per Heagerty & Zheng 2005 (pair-weighted across forward "
-    "landmarks); landmarking per van Houwelingen. AUPRC is case-weighted, Brier "
+    "landmark-specific cumulative/dynamic AUCs (van Houwelingen landmarking), "
+    "pooled across landmarks with weights proportional to the number of "
+    "case-control pairs at each landmark (Heagerty & Zheng 2005). AUPRC is "
+    "case-weighted, Brier "
     "is n-weighted, and the calibration slope and calibration-in-the-large "
     "intercept (slope fixed at 1) are single logistic fits over all landmark "
     "rows; mean_predicted / observed_rate pool all landmark rows. Every CI is one shared stay-level bootstrap: one "

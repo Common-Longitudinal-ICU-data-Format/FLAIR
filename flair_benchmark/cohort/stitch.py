@@ -58,7 +58,7 @@ JOIN_ID = "hospitalization_join_id"
 
 
 def snapshot_name(site: str) -> str:
-    """Snapshot folder name: one per site per FLAIR version, e.g. mimic_flair_v0.0.2."""
+    """Snapshot folder name: one per site per FLAIR version, e.g. mimic_flair_v0.0.1."""
     return f"{site_slug(site)}_flair_v{__version__}"
 
 

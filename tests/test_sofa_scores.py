@@ -175,6 +175,27 @@ def test_sofa_is_scored_per_stitched_encounter(clif_cfg, member):
     assert row["sofa_max"] == 4.0         # whole encounter, H0's platelets 15
 
 
+def test_sofa_survives_a_specimen_column_stored_as_null_type(clif_cfg):
+    """An all-empty lab_specimen_category can be stored with parquet type null
+    (the synthetic MIMIC demo is). clifpy lowercases it uncast; FLAIR casts it to
+    text first, so SOFA is still scored."""
+    path = pathlib.Path(clif_cfg["data_directory"]) / "clif_labs.parquet"
+    labs = pl.read_parquet(path)
+    labs.with_columns(pl.lit(None).alias("lab_specimen_category")).write_parquet(path)
+    assert pl.read_parquet_schema(path)["lab_specimen_category"] == pl.Null
+    scores, warnings = t1.load_or_build_cohort_scores(clif_cfg, [H1])
+    assert warnings == []
+    assert scores.row(0, named=True)["sofa_max"] == 4.0
+
+
+def test_specimen_compat_is_scoped():
+    from clifpy.utils import sofa_polars
+    before = sofa_polars.normalize_bilirubin_polars
+    with t1._specimen_as_text_compat():
+        assert sofa_polars.normalize_bilirubin_polars is not before
+    assert sofa_polars.normalize_bilirubin_polars is before
+
+
 # --- 3. failures are reported every time and never cached -------------------
 
 def test_failed_sofa_is_reported_and_not_cached(clif_cfg, monkeypatch):
@@ -360,6 +381,6 @@ def test_mortality_threshold_is_the_one_sites_have_run():
     assert icu_daily_mortality.META["clinical_threshold"] == 0.50
 
 
-def test_release_version_is_0_0_2():
+def test_release_version_is_0_0_1():
     from flair_benchmark import __version__
-    assert __version__ == "0.0.2"
+    assert __version__ == "0.0.1"

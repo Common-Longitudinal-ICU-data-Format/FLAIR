@@ -48,7 +48,7 @@ Two roles run a FLAIR benchmark. In a federated project they never need the same
 **Data steward (at each site)** — owns the CLIF data and runs FLAIR on it.
 
 - Writes `flair_config.yaml` for the site and runs `flair load-task`.
-- On the **first** run (`use_snapshot: no`) FLAIR creates the site snapshot at `snapshot_path` (default `<site>_flair_v0.0.2/`): frozen encounter IDs plus reference hashes. **Every later run sets `use_snapshot: yes`** so each model is tested on the same cohort; FLAIR re-checks the cohort hashes against it.
+- On the **first** run (`use_snapshot: no`) FLAIR creates the site snapshot at `snapshot_path` (default `<site>_flair_v0.0.1/`): frozen encounter IDs plus reference hashes. **Every later run sets `use_snapshot: yes`** so each model is tested on the same cohort; FLAIR re-checks the cohort hashes against it.
 - **Stores the snapshot folder** (as PHI, with backups) for as long as models are being tested on that FLAIR version.
 - Runs the model developer's reviewed code against `cohort.parquet`, then `flair build-report`.
 - Uploads only `<site>_flair_non_phi_for_upload/` and the report JSONs. Never the cohort, the snapshot or any patient-level rows.
@@ -88,13 +88,13 @@ Two roles run a FLAIR benchmark. In a federated project they never need the same
 pip install flair-benchmark
 ```
 
-There is one dependency set: the install pins `clifpy==2.1.0` and `polars==2.0.0`, so every site runs the same library code (both versions are recorded in every Table 1 and report audit).
+There is one dependency set: the install pins `clifpy==3.0.1` and `polars==2.0.0`, so every site runs the same library code (both versions are recorded in every Table 1 and report audit).
 
 You need:
 
 - Python 3.10+
 - ICU data in CLIF format
-- `clifpy` (2.1.0), `polars` (2.0.0), `pandas`, `numpy`, `scikit-learn`, `threadpoolctl`, `typer`, `pyyaml`, `matplotlib` (installed for you)
+- `clifpy` (3.0.1), `polars` (2.0.0), `pandas`, `numpy`, `scikit-learn`, `threadpoolctl`, `typer`, `pyyaml`, `matplotlib` (installed for you)
 
 Developing on FLAIR itself:
 
@@ -123,7 +123,7 @@ filetype: parquet
 timezone: US/Central
 output_directory: .
 use_snapshot: no                    # no = create a new snapshot; yes = reuse it
-snapshot_path: ./sitename_flair_v0.0.2
+snapshot_path: ./sitename_flair_v0.0.1
 ```
 
 Every key is required (there are no defaults). Every key is explained in [Configuration](#configuration).
@@ -147,7 +147,7 @@ With `use_snapshot: no` the run also creates the site **snapshot** at `snapshot_
 
 ``` yaml
 use_snapshot: yes
-snapshot_path: ./sitename_flair_v0.0.2
+snapshot_path: ./sitename_flair_v0.0.1
 ```
 
 > [!IMPORTANT]
@@ -201,7 +201,7 @@ Used by `flair load-task` (`--flair-config`) and referenced by `feature_config.y
 | `timezone` | yes | — | Your site's IANA timezone, e.g. `US/Eastern`. There is no default: a wrong zone shifts every timestamp, including the 07:00 daily prediction time. |
 | `output_directory` | yes | — | Root for `<site>_flair_phi/` (stays at the site) and `<site>_flair_non_phi_for_upload/` (the only folder meant to leave the site). |
 | `use_snapshot` | yes | — | `no`: create a new snapshot at `snapshot_path` (the run stops if one already exists there). `yes`: reuse the snapshot at `snapshot_path` (the run stops if there is none). |
-| `snapshot_path` | yes | — | The snapshot folder (frozen encounter IDs + reference hashes). It can live anywhere at the site; the template default is `./<site>_flair_v0.0.2`. |
+| `snapshot_path` | yes | — | The snapshot folder (frozen encounter IDs + reference hashes). It can live anywhere at the site; the template default is `./<site>_flair_v0.0.1`. |
 
 FLAIR never writes into `data_directory`, and never deletes a snapshot (see [Roles](#roles)).
 
@@ -389,7 +389,7 @@ Every run writes **exactly two JSON files**. Without `--mode`, the mode is infer
 
 **`overall.json`** (episodic) is threshold-free: AUROC and AUPRC with curves on a fixed grid, plus Brier score, calibration slope and intercept, and a quantile reliability curve.
 
-**`landmark.json`** (continuous) gives pooled numbers — Heagerty-pooled dynamic AUROC, AUPRC, Brier, calibration slope, plus calibration-in-the-large (`calibration_intercept`, a logistic fit with the slope fixed at 1) with `mean_predicted` and `observed_rate` — each with a confidence interval and the per-landmark curve behind it, across `META['landmark_horizon']` forward landmarks with Kaplan-Meier at-risk counts.
+**`landmark.json`** (continuous) gives pooled numbers — AUROC (cumulative/dynamic AUC at each landmark, pooled by case–control pair count per Heagerty & Zheng 2005), AUPRC, Brier, calibration slope, plus calibration-in-the-large (`calibration_intercept`, a logistic fit with the slope fixed at 1) with `mean_predicted` and `observed_rate` — each with a confidence interval and the per-landmark curve behind it, across `META['landmark_horizon']` forward landmarks with Kaplan-Meier at-risk counts.
 
 **`hospitalization_level.json`** is the same file in both modes: a fixed 99-point threshold sweep (0.01 … 0.99) with every rate metric and its CI band (flag rate has none; NNE's band is the PPV band inverted), the shipped clinical policy flagged as one row, Youden's J next to it, and subgroup fairness at the clinical threshold. In continuous mode, each hospitalization is first collapsed to its peak score — one alert per stay, the way it would actually be deployed. The peak only uses predictions made at least 24 h before the stay's prediction window ends (`window_end_dttm`); stays with no such prediction are left out and counted.
 

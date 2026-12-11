@@ -434,7 +434,7 @@ def _sofa_over_windows(cfg: dict, windows: pl.DataFrame, out_name: str) -> pl.Da
 
     from clifpy.utils.sofa_polars import compute_sofa_polars
 
-    with _polars_replace_default_compat():
+    with _polars_replace_default_compat(), _specimen_as_text_compat():
         sofa = compute_sofa_polars(
             data_directory=cfg["data_directory"],
             cohort_df=windows.with_columns(pl.col("hospitalization_id").cast(pl.Utf8),
@@ -502,7 +502,7 @@ def _preflight_warnings(cfg: dict) -> list[str]:
 # ---------------------------------------------------------------------------
 # polars 2 compatibility for clifpy SOFA
 #
-# clifpy (2.1.0 and 3.0.1 alike) calls `Expr.replace(mapping, default=...)` in
+# clifpy 3.0.1 calls `Expr.replace(mapping, default=...)` in
 # sofa_polars.py. polars 2.0 removed `default=` (and `return_dtype=`) from
 # `replace`; both moved to `replace_strict`. Under FLAIR's pinned polars every
 # SOFA call therefore raised, and Table 1 shipped an all-null SOFA column from
@@ -544,6 +544,32 @@ def _polars_replace_default_compat():
             _shim_depth -= 1
             if _shim_depth == 0:
                 pl.Expr.replace = _ORIGINAL_EXPR_REPLACE
+
+
+# clifpy 3.0.1's SOFA lowercases labs.lab_specimen_category without casting it.
+# A labs file whose specimen column is all empty can be stored with the parquet
+# type `null` (the synthetic MIMIC demo is), and `.str` on it raises, so the
+# whole SOFA computation fails. While SOFA runs, the column is cast to text
+# first; a text column is unchanged. Remove once clifpy casts it itself.
+
+@contextlib.contextmanager
+def _specimen_as_text_compat():
+    from clifpy.utils import sofa_polars
+    from clifpy.utils._bilirubin import SPECIMEN_COL
+
+    original = sofa_polars.normalize_bilirubin_polars
+
+    def normalize(lf):
+        if SPECIMEN_COL in lf.collect_schema().names():
+            lf = lf.with_columns(pl.col(SPECIMEN_COL).cast(pl.Utf8))
+        return original(lf)
+
+    with _SHIM_LOCK:
+        sofa_polars.normalize_bilirubin_polars = normalize
+        try:
+            yield
+        finally:
+            sofa_polars.normalize_bilirubin_polars = original
 
 
 def compute_cci_elix(dx: pl.DataFrame) -> pl.DataFrame:

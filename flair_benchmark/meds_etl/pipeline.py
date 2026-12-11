@@ -49,7 +49,7 @@ from flair_benchmark.meds_etl._emit import (
     emit_events,
     hosp_filters,
     join_hospitalization,
-    load_clif_pandas,
+    load_clif_polars,
     load_clif_table,
     normalize_categories,
     restrict_to_hosp,
@@ -266,22 +266,23 @@ def run_med(domain: str, clif_cfg: dict, domain_cfg: dict,
     table_name, concepts = concept_section(domain_cfg)
     subj = subject_col(domain_cfg, clif_cfg)
 
-    med_pdf = load_clif_pandas(clif_cfg, table_name, filters=hosp_filters(hosp_ids))
-    if hosp_ids is not None and "hospitalization_id" in med_pdf.columns:
-        med_pdf = med_pdf[med_pdf["hospitalization_id"].astype(str).isin(hosp_ids)]
+    med = load_clif_polars(clif_cfg, table_name, filters=hosp_filters(hosp_ids))
+    if hosp_ids is not None and "hospitalization_id" in med.columns:
+        med = med.filter(pl.col("hospitalization_id").cast(pl.Utf8).is_in(hosp_ids))
 
     uc = next(iter(concepts.values())).get("unit_conversion", {})
     preferred = uc.get("preferred_units", {})
-    if not med_pdf.empty and uc.get("enabled", False) and preferred:
+    if med.height and uc.get("enabled", False) and preferred:
         if not uc.get("allow_other_meds", True):
-            med_pdf = med_pdf[med_pdf["med_category"].isin(set(preferred.keys()))]
-        vitals_pdf = _load_weight_vitals(clif_cfg, hosp_ids, cache)
-        if hosp_ids is not None and "hospitalization_id" in vitals_pdf.columns:
-            vitals_pdf = vitals_pdf[vitals_pdf["hospitalization_id"].astype(str).isin(hosp_ids)]
+            med = med.filter(pl.col("med_category").is_in(list(preferred)))
+        vitals = _load_weight_vitals(clif_cfg, hosp_ids, cache)
+        if hosp_ids is not None and "hospitalization_id" in vitals.columns:
+            vitals = vitals.filter(pl.col("hospitalization_id").cast(pl.Utf8).is_in(hosp_ids))
         with _MED_CONVERT_LOCK:
-            med_pdf, _ = convert_dose_units_by_med_category(
-                med_df=med_pdf, vitals_df=vitals_pdf,
+            med, _ = convert_dose_units_by_med_category(
+                med_df=med, vitals_df=vitals,
                 preferred_units=preferred, override=uc.get("override", False),
+                return_format="polars",
             )
     else:
         # No conversion configured (or nothing to convert): carry the RAW dose
@@ -290,14 +291,12 @@ def run_med(domain: str, clif_cfg: dict, domain_cfg: dict,
         # mg/hr would collapse into the same code with incomparable numbers under
         # it, and nothing downstream could tell them apart. 'UNK' stays reserved
         # for a dose that genuinely has no unit charted.
-        med_pdf["med_dose_converted"] = med_pdf["med_dose"]
-        if "med_dose_unit" in med_pdf.columns:
-            med_pdf["med_dose_unit_converted"] = (
-                med_pdf["med_dose_unit"].fillna("UNK"))
-        else:
-            med_pdf["med_dose_unit_converted"] = "UNK"
+        unit = (pl.col("med_dose_unit").fill_null("UNK") if "med_dose_unit" in med.columns
+                else pl.lit("UNK"))
+        med = med.with_columns(pl.col("med_dose").alias("med_dose_converted"),
+                               unit.alias("med_dose_unit_converted"))
 
-    df = normalize_categories(strip_tz(pl.from_pandas(med_pdf)))
+    df = normalize_categories(strip_tz(med))
     df = _apply_category_filter(df, opts)
     df = join_hospitalization(df, clif_cfg, concepts, subj, hosp_ids, cache=cache)
     return emit_events(df, concepts, subj, skip_null=False)
@@ -309,7 +308,7 @@ def _load_weight_vitals(clif_cfg: dict, hosp_ids: list[str] | None,
     filters["vital_category"] = ["weight_kg"]
 
     def _load():
-        return load_clif_pandas(clif_cfg, "vitals",
+        return load_clif_polars(clif_cfg, "vitals",
                                 filters=filters, columns=_WEIGHT_VITALS_COLS)
 
     return cache.get_or_load(("vitals", "weight_kg"), _load) if cache is not None else _load()
