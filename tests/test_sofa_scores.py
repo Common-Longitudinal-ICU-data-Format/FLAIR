@@ -326,3 +326,40 @@ def test_check_sofa_cli_exit_code(clif_cfg, tmp_path, monkeypatch):
     (pathlib.Path(clif_cfg["data_directory"]) / "clif_labs.parquet").unlink()
     bad = CliRunner().invoke(cli.app, ["check-sofa", "--flair-config", "x.yaml"])
     assert bad.exit_code == 1 and "clif_labs" in bad.output
+
+
+# Q6: one suppressed category is recoverable from the published total by
+# subtraction, so the next-smallest is masked with it (as suppress_confusion does).
+def _cat(counts: dict) -> pl.DataFrame:
+    return pl.DataFrame({"race_category": [k for k, n in counts.items() for _ in range(n)]})
+
+
+def test_a_lone_suppressed_category_takes_the_next_smallest_with_it():
+    got = t1._categorical_stats(_cat({"White": 80, "Black": 25, "Asian": 12, "Other": 6}),
+                                "race_category")
+    assert got == {"White": 80, "Black": 25, "Asian": "<10", "Other": "<10"}
+
+
+def test_two_suppressed_categories_need_no_second_step():
+    got = t1._categorical_stats(_cat({"White": 80, "Asian": 4, "Other": 6}), "race_category")
+    assert got == {"White": 80, "Asian": "<10", "Other": "<10"}
+
+
+def test_nothing_suppressed_publishes_every_count():
+    got = t1._categorical_stats(_cat({"White": 80, "Black": 25}), "race_category")
+    assert got == {"White": 80, "Black": 25}
+
+
+def test_a_single_category_that_is_small_stays_suppressed_alone():
+    assert t1._categorical_stats(_cat({"Other": 6}), "race_category") == {"Other": "<10"}
+
+
+# Q1 / Q2: the release the paper reports.
+def test_mortality_threshold_matches_the_paper():
+    from flair_benchmark.tasks import icu_daily_mortality
+    assert icu_daily_mortality.META["clinical_threshold"] == 0.95
+
+
+def test_release_version_is_0_0_2():
+    from flair_benchmark import __version__
+    assert __version__ == "0.0.2"

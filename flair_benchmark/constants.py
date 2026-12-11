@@ -26,7 +26,7 @@ from datetime import date
 from pathlib import Path
 from types import ModuleType
 
-__version__ = "0.0.1"
+__version__ = "0.0.2"
 
 
 # ---------------------------------------------------------------------------

@@ -4,7 +4,7 @@ A snapshot (`<site>_flair_v<version>/`, see cohort/stitch.py:snapshot_dir and
 docs/101/snapshot.md) freezes a site's encounter IDs. Its `hashes.json` holds,
 per task, the four hashes of the first cohort built on those IDs:
 
-    {"flair_version": "0.0.1", "site": "mimic",
+    {"flair_version": "0.0.2", "site": "mimic",
      "encounter_index_sha256": "...",
      "tasks": {"icu_readmission": {"task_script_sha256": "...",
                                    "cohort_sha256": "...",

@@ -48,7 +48,7 @@ Two roles run a FLAIR benchmark. In a federated project they never need the same
 **Data steward (at each site)** — owns the CLIF data and runs FLAIR on it.
 
 - Writes `flair_config.yaml` for the site and runs `flair load-task`.
-- On the **first** run (`use_snapshot: no`) FLAIR creates the site snapshot at `snapshot_path` (default `<site>_flair_v0.0.1/`): frozen encounter IDs plus reference hashes. **Every later run sets `use_snapshot: yes`** so each model is tested on the same cohort; FLAIR re-checks the cohort hashes against it.
+- On the **first** run (`use_snapshot: no`) FLAIR creates the site snapshot at `snapshot_path` (default `<site>_flair_v0.0.2/`): frozen encounter IDs plus reference hashes. **Every later run sets `use_snapshot: yes`** so each model is tested on the same cohort; FLAIR re-checks the cohort hashes against it.
 - **Stores the snapshot folder** (as PHI, with backups) for as long as models are being tested on that FLAIR version.
 - Runs the model developer's reviewed code against `cohort.parquet`, then `flair build-report`.
 - Uploads only `<site>_flair_non_phi_for_upload/` and the report JSONs. Never the cohort, the snapshot or any patient-level rows.
@@ -123,7 +123,7 @@ filetype: parquet
 timezone: US/Central
 output_directory: .
 use_snapshot: no                    # no = create a new snapshot; yes = reuse it
-snapshot_path: ./sitename_flair_v0.0.1
+snapshot_path: ./sitename_flair_v0.0.2
 ```
 
 Every key is required (there are no defaults). Every key is explained in [Configuration](#configuration).
@@ -147,7 +147,7 @@ With `use_snapshot: no` the run also creates the site **snapshot** at `snapshot_
 
 ``` yaml
 use_snapshot: yes
-snapshot_path: ./sitename_flair_v0.0.1
+snapshot_path: ./sitename_flair_v0.0.2
 ```
 
 > [!IMPORTANT]
@@ -201,7 +201,7 @@ Used by `flair load-task` (`--flair-config`) and referenced by `feature_config.y
 | `timezone` | yes | — | Your site's IANA timezone, e.g. `US/Eastern`. There is no default: a wrong zone shifts every timestamp, including the 07:00 daily prediction time. |
 | `output_directory` | yes | — | Root for `<site>_flair_phi/` (stays at the site) and `<site>_flair_non_phi_for_upload/` (the only folder meant to leave the site). |
 | `use_snapshot` | yes | — | `no`: create a new snapshot at `snapshot_path` (the run stops if one already exists there). `yes`: reuse the snapshot at `snapshot_path` (the run stops if there is none). |
-| `snapshot_path` | yes | — | The snapshot folder (frozen encounter IDs + reference hashes). It can live anywhere at the site; the template default is `./<site>_flair_v0.0.1`. |
+| `snapshot_path` | yes | — | The snapshot folder (frozen encounter IDs + reference hashes). It can live anywhere at the site; the template default is `./<site>_flair_v0.0.2`. |
 
 FLAIR never writes into `data_directory`, and never deletes a snapshot (see [Roles](#roles)).
 

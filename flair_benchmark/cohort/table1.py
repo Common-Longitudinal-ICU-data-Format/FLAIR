@@ -941,7 +941,25 @@ def _categorical_stats(df: pl.DataFrame, var: str) -> dict:
         text = str(value).strip()
         key = canonical.get(text.lower(), text)
         totals[key] = totals.get(key, 0) + n
-    return suppress_dict(totals)
+    return _suppress_with_complement(totals)
+
+
+def _suppress_with_complement(counts: dict[str, int]) -> dict:
+    """suppress_dict plus the standard second step.
+
+    The stratum n is published, so when exactly one category is masked it is
+    n minus the others. The next-smallest category is then masked as well, the
+    same rule suppress_confusion applies to the 2x2: the total is short two
+    unknowns and neither can be solved for. A variable with a single category
+    has nothing to pair with and needs none (its count is n itself, already
+    suppressed when small).
+    """
+    out = suppress_dict(counts)
+    masked = [k for k, v in out.items() if isinstance(v, str)]
+    if len(masked) == 1 and len(counts) > 1:
+        partner = min((k for k in counts if k not in masked), key=lambda k: counts[k])
+        out[partner] = f"<{MIN_CELL_COUNT}"
+    return out
 
 
 def _mcide_or_empty(var: str) -> frozenset:

@@ -85,10 +85,10 @@ def test_works_without_scores():
 
 def test_categorical_suppression():
     t = build_table1(_cohort(), META)
-    # Male appears only in e1 (1 encounter) -> suppressed; Female in 12 -> shown.
+    # Male appears only in e1 (1 encounter) -> suppressed. Female (12) is masked
+    # too: with n = 13 published, "Female 12" would give Male = 1 by subtraction.
     sex = t["categorical"]["sex_category"]
-    assert sex["Male"] == "<10"
-    assert sex["Female"] == 12
+    assert sex == {"Male": "<10", "Female": "<10"}
 
 
 def test_by_split_always_three_columns():
