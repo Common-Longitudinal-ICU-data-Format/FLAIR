@@ -5,7 +5,7 @@ Sources, checked 2026-12-07:
   * CLIF GitHub, tag v2.1.0 (identical at v2.1.1), folder mCIDE/: the CSV lists
     copied into GITHUB_V2_1 below.
   * clif-icu.com data dictionary 2.1.0.
-  * the schema files that ship with clifpy 2.1.
+  * the CLIF 2.1 schema files that ship with clifpy 3.0.1 (schemas/2.1).
 
 CLIF 3.0.0 (tagged 2026-12-04) renames most of these values to snake_case
 ("ltach", "trach_collar", "l_and_d"). This benchmark targets CLIF 2.1; a CLIF 3.0

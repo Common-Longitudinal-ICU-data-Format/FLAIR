@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import polars as pl
-import pytest
 
 from flair_benchmark.tasks import extubation_failure_24h as t3
 

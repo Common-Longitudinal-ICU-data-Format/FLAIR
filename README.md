@@ -88,13 +88,13 @@ Two roles run a FLAIR benchmark. In a federated project they never need the same
 pip install flair-benchmark
 ```
 
-There is one dependency set: the install pins `clifpy==2.1.0` and `polars==2.0.0`, so every site runs the same library code (both versions are recorded in every Table 1 and report audit).
+There is one dependency set: the install pins `clifpy==3.0.1` and `polars==2.0.0`, so every site runs the same library code (both versions are recorded in every Table 1 and report audit).
 
 You need:
 
 - Python 3.10+
 - ICU data in CLIF format
-- `clifpy` (2.1.0), `polars` (2.0.0), `pandas`, `numpy`, `scikit-learn`, `threadpoolctl`, `typer`, `pyyaml`, `matplotlib` (installed for you)
+- `clifpy` (3.0.1), `polars` (2.0.0), `pandas`, `numpy`, `scikit-learn`, `threadpoolctl`, `typer`, `pyyaml`, `matplotlib` (installed for you)
 
 Developing on FLAIR itself:
 
@@ -235,6 +235,7 @@ Optional performance settings for the vendored CLIF→MEDS ETL (`flair_benchmark
 | `flair init-config [--out DIR] [--force]` | Write the `flair_config.yaml` and `feature_config.yaml` templates. |
 | `flair list-tasks` | List the benchmark tasks. |
 | `flair load-task TASK [TASK ...] \| --all --flair-config PATH` | Build each task cohort into `OUT/<site>_flair_phi/TASK/`, and `table1.json` (STROBE `attrition`, cohort hashes, snapshot audit) + STROBE PNGs into `OUT/<site>_flair_non_phi_for_upload/TASK/`, where `OUT` is the config's `output_directory`. With `use_snapshot: no` it creates a new snapshot at `snapshot_path` (stops if one exists there); with `use_snapshot: yes` it rebuilds on the snapshot's frozen IDs and checks the four cohort hashes. Several tasks share one snapshot build. |
+| `flair check-sofa --flair-config PATH` | Check that the CLIF tables and categories clifpy needs for SOFA are present. Prints only table and category names; exits 1 if any are missing, because Table 1 SOFA would then be empty. Run it before `load-task`. |
 | `flair fe-meds --feature-config PATH --task cohort.parquet --out meds.parquet` | Extract a medication event table, cut per encounter at its latest `prediction_dttm`. Uses the `snapshot_path` of the `flair_config` the feature config points to. |
 | `flair build-report PREDS --task TASK --out DIR [--cohort cohort.parquet] [--mode episodic\|continuous]` | Score predictions into the aggregate JSON report bundle. |
 
@@ -388,7 +389,7 @@ Every run writes **exactly two JSON files**. Without `--mode`, the mode is infer
 
 **`overall.json`** (episodic) is threshold-free: AUROC and AUPRC with curves on a fixed grid, plus Brier score, calibration slope and intercept, and a quantile reliability curve.
 
-**`landmark.json`** (continuous) gives pooled numbers — Heagerty-pooled dynamic AUROC, AUPRC, Brier, calibration slope, plus calibration-in-the-large (`calibration_intercept`, a logistic fit with the slope fixed at 1) with `mean_predicted` and `observed_rate` — each with a confidence interval and the per-landmark curve behind it, across `META['landmark_horizon']` forward landmarks with Kaplan-Meier at-risk counts.
+**`landmark.json`** (continuous) gives pooled numbers — AUROC (cumulative/dynamic AUC at each landmark, pooled by case–control pair count per Heagerty & Zheng 2005), AUPRC, Brier, calibration slope, plus calibration-in-the-large (`calibration_intercept`, a logistic fit with the slope fixed at 1) with `mean_predicted` and `observed_rate` — each with a confidence interval and the per-landmark curve behind it, across `META['landmark_horizon']` forward landmarks with Kaplan-Meier at-risk counts.
 
 **`hospitalization_level.json`** is the same file in both modes: a fixed 99-point threshold sweep (0.01 … 0.99) with every rate metric and its CI band (flag rate has none; NNE's band is the PPV band inverted), the shipped clinical policy flagged as one row, Youden's J next to it, and subgroup fairness at the clinical threshold. In continuous mode, each hospitalization is first collapsed to its peak score — one alert per stay, the way it would actually be deployed. The peak only uses predictions made at least 24 h before the stay's prediction window ends (`window_end_dttm`); stays with no such prediction are left out and counted.
 

@@ -39,7 +39,10 @@ classifiers = [
 # Bump together with a release.
 dependencies = [
     "polars==2.0.0",
-    "clifpy==2.1.0",
+    "clifpy==3.0.1",
+    # clifpy 3.0.1's dose converter calls DuckDBPyRelation.fetchone(), which
+    # duckdb 2.0 removed: on 2.x every medication unit conversion raises.
+    "duckdb==1.5.4",
     "pandas>=2.0.0",
     "numpy>=1.24.0",
     "scikit-learn>=1.3.0",

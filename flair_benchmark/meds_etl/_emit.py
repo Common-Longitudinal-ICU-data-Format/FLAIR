@@ -12,7 +12,7 @@ IDs ARE STRINGS. CLIF types patient_id and hospitalization_id as strings in
 mCIDE, and real sites use alphanumeric ('P101', 'HOSP_0012') or zero-padded
 ('007') values. Anything else here loses rows or silently renumbers patients.
 
-The load path is: clifpy DuckDB scan -> pandas -> polars -> strip timezone ->
+The load path is: clifpy DuckDB scan -> polars -> strip timezone ->
 normalize categories. Both cleaning steps matter and are easy to skip by
 accident. `strip_tz` prevents a second UTC conversion downstream; the category
 normalization is what makes a concept YAML's category keys match real data.
@@ -76,10 +76,10 @@ def hosp_filters(hosp_ids: list[str] | None) -> dict | None:
     return {"hospitalization_id": list(hosp_ids)}
 
 
-def load_clif_pandas(clif_cfg: dict, table_name: str, *,
+def load_clif_polars(clif_cfg: dict, table_name: str, *,
                      filters: dict | None = None,
-                     columns: list[str] | None = None):
-    """Load a CLIF table via clifpy as pandas (UTC → site-local conversion happens here).
+                     columns: list[str] | None = None) -> pl.DataFrame:
+    """Load a CLIF table via clifpy as polars (UTC → site-local conversion happens here).
 
     ``filters``/``columns`` are pushed into clifpy's DuckDB scan so only the
     cohort's rows leave disk. Pushdown is an optimization only: callers keep
@@ -90,6 +90,7 @@ def load_clif_pandas(clif_cfg: dict, table_name: str, *,
         table_path=str(clif_cfg["data_directory"]),
         table_format_type=clif_cfg["filetype"],
         site_tz=clif_cfg.get("timezone"),
+        return_format="polars",
     )
     if filters is None and columns is None:
         return load_data(**kwargs)
@@ -104,8 +105,8 @@ def load_clif_pandas(clif_cfg: dict, table_name: str, *,
 def load_clif_table(clif_cfg: dict, table_name: str, *,
                     hosp_ids: list[str] | None = None) -> pl.DataFrame:
     """Load a CLIF table → polars, tz-stripped, categories normalized."""
-    pdf = load_clif_pandas(clif_cfg, table_name, filters=hosp_filters(hosp_ids))
-    return normalize_categories(strip_tz(pl.from_pandas(pdf)))
+    df = load_clif_polars(clif_cfg, table_name, filters=hosp_filters(hosp_ids))
+    return normalize_categories(strip_tz(df))
 
 
 def strip_tz(df: pl.DataFrame) -> pl.DataFrame:

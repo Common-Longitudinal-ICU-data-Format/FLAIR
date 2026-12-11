@@ -127,7 +127,7 @@ Each number is published **pooled** (one headline with a CI) and **per landmark*
 
 | key | meaning | pooled how |
 |---|---|---|
-| `auroc` (+`_ci`) | the time-varying / dynamic AUC | pair-weighted, `w = cases × controls` (Heagerty & Zheng 2005) |
+| `auroc` (+`_ci`) | the cumulative/dynamic AUC at each landmark (time-varying) | pair-weighted, `w = cases × controls` (Heagerty & Zheng 2005) |
 | `auprc` (+`_ci`) | ranking under class imbalance | case-weighted — average precision is anchored on the positives |
 | `brier` (+`_ci`) | accuracy of the probabilities themselves | n-weighted, which *is* the pooled mean squared error |
 | `calibration_slope` (+`_ci`) | **1.0 = the probabilities mean what they say** | ONE logistic fit over all landmark rows |

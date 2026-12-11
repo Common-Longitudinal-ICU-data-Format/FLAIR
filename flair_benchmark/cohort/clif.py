@@ -134,13 +134,13 @@ def read_flair_config(path: str) -> dict:
 
 
 def pd_to_pl(pdf) -> pl.DataFrame:
-    """Convert clifpy pandas df to polars, stripping any timezone info.
+    """Convert a clifpy frame (polars or pandas) to polars, stripping timezone info.
 
     clifpy attaches site tz to datetime columns; polars-native
     `dt.replace_time_zone(None)` makes all datetimes tz-naive so
     downstream comparisons cannot mix tz-aware and tz-naive values.
     """
-    df = pl.from_pandas(pdf)
+    df = pdf if isinstance(pdf, pl.DataFrame) else pl.from_pandas(pdf)
     tz_cols = [
         name for name, dtype in df.schema.items()
         if isinstance(dtype, pl.Datetime) and dtype.time_zone is not None
@@ -148,6 +148,10 @@ def pd_to_pl(pdf) -> pl.DataFrame:
     if tz_cols:
         df = df.with_columns([pl.col(c).dt.replace_time_zone(None) for c in tz_cols])
     return df
+
+
+# The CLIF version this benchmark reads. clifpy 3.x defaults to "3.0".
+CLIF_VERSION = "2.1"
 
 
 # An id that cannot exist in any CLIF table, used to build a filter that matches
@@ -248,14 +252,20 @@ def check_mcide(df: pl.DataFrame, table: str, column: str) -> pl.DataFrame:
 
 def _load(table_cls, cfg: dict, filters: Optional[dict] = None,
           columns: Optional[list[str]] = None) -> pl.DataFrame:
-    """Internal: instantiate a clifpy table class and return a polars DataFrame."""
+    """Internal: instantiate a clifpy table class and return a polars DataFrame.
+
+    clifpy 3.x defaults to the CLIF 3.0 schemas; this benchmark reads CLIF 2.1,
+    so the version is passed explicitly. `table.data` is clifpy's stored polars
+    frame (`table.df` would build a pandas copy).
+    """
     table = table_cls.from_file(
         data_directory=cfg["data_directory"],
         filetype=cfg["filetype"],
         timezone=cfg["timezone"],
         filters=filters,
+        clif_version=CLIF_VERSION,
     )
-    df = pd_to_pl(table.df)
+    df = pd_to_pl(table.data)
     if columns:
         df = df.select([c for c in columns if c in df.columns])
     return df

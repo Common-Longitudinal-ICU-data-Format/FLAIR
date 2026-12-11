@@ -85,10 +85,10 @@ def test_works_without_scores():
 
 def test_categorical_suppression():
     t = build_table1(_cohort(), META)
-    # Male appears only in e1 (1 encounter) -> suppressed; Female in 12 -> shown.
+    # Male appears only in e1 (1 encounter) -> suppressed. Female (12) is masked
+    # too: with n = 13 published, "Female 12" would give Male = 1 by subtraction.
     sex = t["categorical"]["sex_category"]
-    assert sex["Male"] == "<10"
-    assert sex["Female"] == 12
+    assert sex == {"Male": "<10", "Female": "<10"}
 
 
 def test_by_split_always_three_columns():
@@ -314,6 +314,12 @@ def test_age_is_capped_at_89_and_publishes_no_min_max():
     capped = pl.Series([30, 40, 50, 60, 70, 80, 89, 89, 89, 89]).cast(pl.Float64)
     assert st["mean"] == round(float(capped.mean()), 2)
 
-    # other continuous variables keep min / max
-    other = _continuous_stats(pl.DataFrame({"sofa_max": list(range(10))}), "sofa_max")
-    assert other["min"] == 0 and other["max"] == 9
+
+def test_no_continuous_variable_publishes_min_or_max():
+    """min and max are each one patient's value, so no variable publishes them."""
+    from flair_benchmark.cohort.table1 import _continuous_stats
+
+    for var in ("sofa_admission", "sofa_max", "charlson_score", "elix_score"):
+        st = _continuous_stats(pl.DataFrame({var: [float(i) for i in range(10)]}), var)
+        assert "min" not in st and "max" not in st
+        assert st["median"] == 4.5

@@ -78,7 +78,7 @@ behind it, with a CI ribbon):
 
 | number | pooled how | citation |
 |---|---|---|
-| `auroc` | pair-weighted, `w = cases × controls` — the time-varying / dynamic AUC | Heagerty & Zheng 2005 |
+| `auroc` | cumulative/dynamic AUC at each landmark, pair-weighted, `w = cases × controls` | Heagerty & Zheng 2005 (weighting); van Houwelingen (landmarking) |
 | `auprc` | case-weighted, since average precision is anchored on the positives | — |
 | `brier` | n-weighted, which *is* the pooled mean squared error | Brier 1950 |
 | `calibration_slope` | ONE logistic fit over all landmark rows | Cox 1958 |

@@ -13,7 +13,7 @@ from flair_benchmark.meds_etl import _emit
 from flair_benchmark.meds_etl._emit import (
     TableCache,
     hosp_filters,
-    load_clif_pandas,
+    load_clif_polars,
     load_clif_table,
 )
 from flair_benchmark.meds_etl.pipeline import build_meds_events
@@ -84,18 +84,18 @@ def test_pushdown_equals_full_load(clif_cfg):
 
 
 def test_pushdown_column_projection(clif_cfg):
-    pdf = load_clif_pandas(clif_cfg, "vitals",
-                           filters={"vital_category": ["weight_kg"]},
-                           columns=["hospitalization_id", "vital_category", "vital_value"])
-    assert list(pdf.columns) == ["hospitalization_id", "vital_category", "vital_value"]
-    assert set(pdf["vital_category"]) == {"weight_kg"}
+    df = load_clif_polars(clif_cfg, "vitals",
+                          filters={"vital_category": ["weight_kg"]},
+                          columns=["hospitalization_id", "vital_category", "vital_value"])
+    assert df.columns == ["hospitalization_id", "vital_category", "vital_value"]
+    assert set(df["vital_category"].to_list()) == {"weight_kg"}
 
 
 def test_pushdown_failure_falls_back(clif_cfg):
     with pytest.warns(UserWarning, match="pushdown failed"):
-        pdf = load_clif_pandas(clif_cfg, "vitals",
-                               filters={"no_such_column": ["x"]})
-    assert len(pdf) == 6  # full load
+        df = load_clif_polars(clif_cfg, "vitals",
+                              filters={"no_such_column": ["x"]})
+    assert df.height == 6  # full load
 
 
 def test_table_cache_loads_once_under_concurrency():
