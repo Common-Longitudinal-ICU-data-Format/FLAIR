@@ -10,7 +10,7 @@ Shipped tasks that use it:
 
 | task | clinical threshold | direction | window | landmark horizon |
 |---|---|---|---|---|
-| `icu_daily_mortality` | 0.95 | `above` | one row per day (07:00) | 30 days |
+| `icu_daily_mortality` | 0.50 | `above` | one row per day (07:00) | 30 days |
 | `icu_daily_ltach` | 0.50 | `above` | one row per day (07:00) | 30 days |
 
 ## The command

@@ -64,7 +64,7 @@ META = {
     "prediction_unit": "one-per-window",
     "task_type": "binary",
     # Clinical policy — this task owns it; value-validated in tasks/__init__.py.
-    "clinical_threshold": 0.95,
+    "clinical_threshold": 0.50,
     "clinical_action": "order a palliative care consult",
     "clinical_direction": "above",
     "report_mode": "continuous",

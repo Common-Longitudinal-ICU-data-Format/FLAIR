@@ -355,9 +355,9 @@ def test_a_single_category_that_is_small_stays_suppressed_alone():
 
 
 # Q1 / Q2: the release the paper reports.
-def test_mortality_threshold_matches_the_paper():
+def test_mortality_threshold_is_the_one_sites_have_run():
     from flair_benchmark.tasks import icu_daily_mortality
-    assert icu_daily_mortality.META["clinical_threshold"] == 0.95
+    assert icu_daily_mortality.META["clinical_threshold"] == 0.50
 
 
 def test_release_version_is_0_0_2():
