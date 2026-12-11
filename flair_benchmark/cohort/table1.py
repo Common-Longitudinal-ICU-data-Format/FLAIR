@@ -47,6 +47,7 @@ Output JSON shape:
                    # every stat is None where the stratum has < 10 non-null
                    # values; n_missing is 0 or a suppressed count.
     "categorical": { "sex_category": {level: count_or_"<10"}, ... },
+                   # levels case/space-insensitive, keyed by the mCIDE spelling
     "by_split":  { "total": {n, date_range, prevalence, continuous, categorical},
                    "train": {...}, "test": {...} },   # ALWAYS 3 keys; empty -> n=0
                    # date_range = {"start": "Jan 2020", "end": "Mar 2021"}
@@ -57,12 +58,17 @@ Output JSON shape:
     "by_label":  { "1": {...positive...}, "0": {...negative...} },
     "by_grain":  { "encounter": {n_total, continuous, categorical, by_split, by_label},
                    "row":       {... same shape at prediction-row grain ...} },
-    "site_cohort": { n_icu_encounters, continuous, categorical, definition }
+    "site_cohort": { n_icu_encounters, female_pct, definition,
+                     continuous: {age_at_admission, sofa_admission, sofa_max,
+                                  charlson_score: {median, q25, q75, n_missing}} }
                    # the shared adult ICU base cohort, identical in every task's
-                   # table1.json: the paper's Table 2. None if it failed.
+                   # table1.json: the paper's Table 2. Table 2 / S6 fields only,
+                   # so it cannot be differenced against the task blocks. None
+                   # if it failed.
     "metadata":  { ... audit fields stamped by generate_table1, incl.
                    cohort_sha256 / train_cohort_sha256 / test_cohort_sha256,
-                   score_warnings: ["SOFA unavailable: <ExceptionType>", ...] }
+                   score_warnings: ["SOFA unavailable: <ExceptionType>",
+                                    "SOFA input missing: vitals.spo2", ...] }
     "attrition": [ {step, n_rows, n_encounters, ...}, ... ]   # STROBE flow, added
                    # by cli.py load-task from cohort/strobe.py; suppressed
     "flow":      { title, site, outcomes, split, notes, counts }   # what the
@@ -94,6 +100,7 @@ from flair_benchmark.cohort.clif import (
     load_adt,
     load_hospital_diagnosis,
     load_hospitalization,
+    mcide_values,
     norm_category,
 )
 from flair_benchmark.cohort.stitch import (
@@ -310,11 +317,47 @@ def _load_or_build(path: Path, schema: dict, hosp_ids: list[str],
     return have.filter(pl.col("hospitalization_id").is_in(hosp_ids)), warnings
 
 
+def _encounter_members(cfg: dict, hosp_ids: list[str]) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """(requested, members) for the stitched encounters of hosp_ids.
+
+    requested: [hospitalization_id, hospitalization_join_id], one row per asked id.
+    members:   every member hospitalization of those encounters (including ones
+               not asked for), with admission_dttm, discharge_dttm and the join id.
+    """
+    idx = load_or_build_encounter_index(cfg)
+    requested = attach_join_id(
+        pl.DataFrame({"hospitalization_id": hosp_ids}, schema={"hospitalization_id": pl.Utf8}),
+        idx)
+    member_ids = members_of_joins(idx, requested[JOIN_ID].unique().to_list())
+    members = attach_join_id(
+        load_hospitalization(cfg, hospitalization_ids=member_ids,
+                             columns=["hospitalization_id", "admission_dttm",
+                                      "discharge_dttm"]),
+        idx)
+    return requested, members
+
+
 def _compute_comorbidity(cfg: dict, hosp_ids: list[str]) -> tuple[pl.DataFrame, list[str]]:
+    """[hospitalization_id, charlson_score, elix_score], scored per stitched encounter.
+
+    Diagnoses are pooled across every member of the encounter, for the same
+    reason as SOFA (_compute_sofa): discharge diagnoses usually sit on the last
+    member, and Table 1 reads one value per encounter.
+    """
     try:
-        return compute_cci_elix(cfg, hosp_ids), []
+        requested, members = _encounter_members(cfg, hosp_ids)
+        dx = load_hospital_diagnosis(cfg, hospitalization_ids=members["hospitalization_id"].to_list())
+        by_encounter = compute_cci_elix(
+            dx.with_columns(pl.col("hospitalization_id").cast(pl.Utf8))
+            .join(members.select(["hospitalization_id", JOIN_ID]), on="hospitalization_id")
+            .drop("hospitalization_id")
+            .rename({JOIN_ID: "hospitalization_id"})     # clifpy groups by this column
+        ).rename({"hospitalization_id": JOIN_ID})
     except Exception as exc:  # noqa: BLE001 — scores are best-effort
         return pl.DataFrame(schema=_COMORBIDITY_SCHEMA), [_failure("Charlson/Elixhauser", exc)]
+    return (requested.join(by_encounter.with_columns(pl.col(JOIN_ID).cast(pl.Utf8)),
+                           on=JOIN_ID, how="left")
+            .select(list(_COMORBIDITY_SCHEMA))), []
 
 
 def _compute_sofa(cfg: dict, hosp_ids: list[str]) -> tuple[pl.DataFrame, list[str]]:
@@ -329,16 +372,7 @@ def _compute_sofa(cfg: dict, hosp_ids: list[str]) -> tuple[pl.DataFrame, list[st
     stitch more would disagree for that reason alone.
     """
     try:
-        idx = load_or_build_encounter_index(cfg)
-        requested = attach_join_id(
-            pl.DataFrame({"hospitalization_id": hosp_ids}, schema={"hospitalization_id": pl.Utf8}),
-            idx)
-        member_ids = members_of_joins(idx, requested[JOIN_ID].unique().to_list())
-        members = attach_join_id(
-            load_hospitalization(cfg, hospitalization_ids=member_ids,
-                                 columns=["hospitalization_id", "admission_dttm",
-                                          "discharge_dttm"]),
-            idx)
+        requested, members = _encounter_members(cfg, hosp_ids)
         admission = _sofa_over_windows(cfg, _admission_windows(cfg, members), "sofa_admission")
         maximum = _sofa_over_windows(cfg, _encounter_windows(members), "sofa_max")
     except Exception as exc:  # noqa: BLE001 — scores are best-effort
@@ -369,10 +403,27 @@ def _admission_windows(cfg: dict, members: pl.DataFrame) -> pl.DataFrame:
                 & pl.col("in_dttm").is_not_null())
         .group_by(JOIN_ID)
         .agg(pl.col("in_dttm").min().alias("start_dttm"))
-        .with_columns(
-            (pl.col("start_dttm") + pl.duration(hours=ADMISSION_SOFA_HOURS)).alias("end_dttm"))
+        .with_columns(_window_end(pl.col("start_dttm"), cfg["timezone"],
+                                  adt.schema["in_dttm"]).alias("end_dttm"))
     )
     return members.select(["hospitalization_id", JOIN_ID]).join(first_icu, on=JOIN_ID)
+
+
+def _window_end(start: pl.Expr, tz: str, dtype: pl.DataType) -> pl.Expr:
+    """start + ADMISSION_SOFA_HOURS, never a local time that does not exist.
+
+    FLAIR's loaders hand back naive local wall-clock times, which clifpy then
+    localizes to `tz`. A window end that falls in the spring-forward gap has no
+    such local time; clifpy turns it into null and the encounter's admission SOFA
+    is lost (the whole call fails when that is the only window). Such an end moves
+    one hour later, to the first real instant after the gap.
+    """
+    end = start + pl.duration(hours=ADMISSION_SOFA_HOURS)
+    if getattr(dtype, "time_zone", None):        # already absolute: no gap possible
+        return end
+    exists = end.dt.replace_time_zone(tz, ambiguous="earliest",
+                                      non_existent="null").is_not_null()
+    return pl.when(end.is_null() | exists).then(end).otherwise(end + pl.duration(hours=1))
 
 
 def _sofa_over_windows(cfg: dict, windows: pl.DataFrame, out_name: str) -> pl.DataFrame:
@@ -397,6 +448,55 @@ def _sofa_over_windows(cfg: dict, windows: pl.DataFrame, out_name: str) -> pl.Da
         )
     return sofa.select(pl.col(JOIN_ID).cast(pl.Utf8),
                        pl.col("sofa_total").cast(pl.Float64).alias(out_name))
+
+
+# ---------------------------------------------------------------------------
+# SOFA preflight
+#
+# clifpy fails the WHOLE SOFA computation when any input table is missing, or
+# when a required category never appears in a batch. A site should learn that
+# before its run, not from an empty Table 2 afterwards. Table and category names
+# are not PHI, so the result is safe to report.
+# ---------------------------------------------------------------------------
+
+# table -> (category column, categories clifpy cannot score without)
+_SOFA_INPUTS = {
+    "labs": ("lab_category", ("creatinine", "platelet_count", "po2_arterial",
+                              "bilirubin_total")),
+    "vitals": ("vital_category", ("map", "spo2", "weight_kg")),
+    "patient_assessments": ("assessment_category", ("gcs_total",)),
+    "respiratory_support": (None, ()),
+    "medication_admin_continuous": (None, ()),
+}
+
+
+def sofa_preflight(cfg: dict) -> dict:
+    """{ok, missing_tables, missing_categories} for clifpy SOFA's inputs."""
+    data = Path(cfg["data_directory"])
+    missing_tables: list[str] = []
+    missing_categories: list[str] = []
+    for table, (col, needed) in _SOFA_INPUTS.items():
+        path = data / f"clif_{table}.{cfg['filetype']}"
+        if not path.exists():
+            missing_tables.append(table)
+            continue
+        if not needed:
+            continue
+        scan = pl.scan_parquet(path) if cfg["filetype"] == "parquet" else pl.scan_csv(path)
+        seen = set(scan.select(pl.col(col).cast(pl.Utf8).str.strip_chars().str.to_lowercase())
+                   .unique().collect().to_series().drop_nulls().to_list())
+        missing_categories += [f"{table}.{c}" for c in needed if c not in seen]
+    return {"ok": not (missing_tables or missing_categories),
+            "missing_tables": missing_tables, "missing_categories": missing_categories}
+
+
+def _preflight_warnings(cfg: dict) -> list[str]:
+    try:
+        pre = sofa_preflight(cfg)
+    except Exception as exc:  # noqa: BLE001 — never block Table 1
+        return [_failure("SOFA preflight", exc)]
+    return [f"SOFA input missing: {name}"
+            for name in pre["missing_tables"] + pre["missing_categories"]]
 
 
 # ---------------------------------------------------------------------------
@@ -446,19 +546,16 @@ def _polars_replace_default_compat():
                 pl.Expr.replace = _ORIGINAL_EXPR_REPLACE
 
 
-def compute_cci_elix(cfg: dict, hospitalization_ids: list[str]) -> pl.DataFrame:
-    """Return one row per hospitalization with charlson_score + elix_score.
+def compute_cci_elix(dx: pl.DataFrame) -> pl.DataFrame:
+    """One row per `hospitalization_id` in dx, with charlson_score + elix_score.
 
-    Both scores derive from the ICD codes on the hospitalization record, so the
-    result is fixed at admission — there is no temporal leakage. A hospitalization
-    with no ICD codes comes through as null and is handled by the summarizer.
+    Both scores derive from ICD codes, so they are fixed at admission and carry no
+    temporal leakage. The caller decides the grain by what it puts in the
+    hospitalization_id column (_compute_comorbidity puts the stitched-encounter id
+    there). An id with no codes is absent and comes through as null.
     """
     from clifpy.utils.comorbidity import calculate_cci, calculate_elix
 
-    if not hospitalization_ids:
-        return _empty_comorbidity_frame()
-
-    dx = load_hospital_diagnosis(cfg, hospitalization_ids=hospitalization_ids)
     if dx.height == 0:
         return _empty_comorbidity_frame()
 
@@ -525,11 +622,14 @@ def site_cohort_summary(cfg: dict) -> tuple[dict | None, list[str]]:
     """(site cohort block, warnings). Stored in the snapshot once complete.
 
     Never raises and never touches the task's cohort flow diagram: the base
-    cohort is rebuilt with STROBE recording muted.
+    cohort is rebuilt with STROBE recording muted. Missing SOFA inputs
+    (sofa_preflight) are reported on every call but do not stop the block from
+    being stored, since rerunning cannot fix them.
     """
     path = _site_cohort_path(cfg)
+    preflight = _preflight_warnings(cfg)
     if path.exists():
-        return json.loads(path.read_text()), []
+        return json.loads(path.read_text()), preflight
     try:
         with strobe.muted():
             base, _adt = base_icu_cohort(cfg)
@@ -538,32 +638,51 @@ def site_cohort_summary(cfg: dict) -> tuple[dict | None, list[str]]:
             cfg, base["hospitalization_id"].unique().to_list())
         block = build_site_cohort(base.join(scores, on="hospitalization_id", how="left"))
     except Exception as exc:  # noqa: BLE001 — table1 must not break generation
-        return None, [_failure("site cohort", exc)]
+        return None, preflight + [_failure("site cohort", exc)]
     if not warnings:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(block, indent=2))
-    return block, warnings
+    return block, preflight + warnings
+
+
+# The site block publishes exactly what Table 2 and Table S6 need, and nothing a
+# reader could subtract from a task Table 1 to recover a suppressed cell: no
+# category counts, no means or SDs. Medians and quartiles do not difference.
+SITE_CONTINUOUS_VARS = ["age_at_admission", "sofa_admission", "sofa_max", "charlson_score"]
+_SITE_STATS = ("median", "q25", "q75", "n_missing")
 
 
 def build_site_cohort(base: pl.DataFrame) -> dict:
     """Pure: member-hospitalization frame -> Table 2 block at encounter grain.
 
     Encounter attributes come from the admitting member (earliest admission), the
-    same rule as cohort/encounter.py collapse_members. SOFA is already constant
-    within an encounter (_compute_sofa).
+    same rule as cohort/encounter.py collapse_members. SOFA and Charlson are
+    already constant within an encounter (_compute_sofa, _compute_comorbidity).
     """
-    keep = [c for c in CONTINUOUS_VARS + CATEGORICAL_VARS if c in base.columns]
+    keep = [c for c in SITE_CONTINUOUS_VARS + ["sex_category"] if c in base.columns]
     enc = (base.sort("admission_dttm")
            .group_by(JOIN_ID, maintain_order=True)
            .agg([pl.col(c).first() for c in keep]))
     return {
-        "n_icu_encounters": suppress(enc.height),
-        "continuous": {v: _continuous_stats(enc, v) for v in CONTINUOUS_VARS
-                       if v in enc.columns},
-        "categorical": {v: _categorical_stats(enc, v) for v in CATEGORICAL_VARS
-                        if v in enc.columns},
+        "n_icu_encounters": 0 if enc.height == 0 else suppress(enc.height),
+        "continuous": {v: {k: _continuous_stats(enc, v)[k] for k in _SITE_STATS}
+                       for v in SITE_CONTINUOUS_VARS if v in enc.columns},
+        "female_pct": _female_pct(enc),
         "definition": {"population": SITE_COHORT_POPULATION, **SOFA_DEFINITIONS},
     }
+
+
+def _female_pct(enc: pl.DataFrame) -> float | None:
+    """Female share of encounters with sex recorded as female or male, to one
+    decimal. Withheld when either group is below MIN_CELL_COUNT, since the
+    percentage and the published n would then recover that group's count."""
+    if "sex_category" not in enc.columns:
+        return None
+    sex = enc.select(norm_category("sex_category").alias("s"))["s"]
+    female, male = int((sex == "female").sum()), int((sex == "male").sum())
+    if female < MIN_CELL_COUNT or male < MIN_CELL_COUNT:
+        return None
+    return round(100.0 * female / (female + male), 1)
 
 
 # ===========================================================================
@@ -793,6 +912,10 @@ def _continuous_stats(df: pl.DataFrame, var: str) -> dict:
     n_missing = 0 if n_null == 0 else suppress(n_null)   # a true zero is not PHI
     nn = series.drop_nulls()
     if nn.len() < MIN_CELL_COUNT:
+        # The statistics are withheld to hide a present-count of 1-9; n_missing
+        # would give it straight back (n - n_missing), so it goes too.
+        if nn.len() > 0:
+            n_missing = None
         return {**{k: None for k in _EMPTY_CONTINUOUS}, "n_missing": n_missing}
     stats = {
         "mean": round(float(nn.mean()), 2),
@@ -805,6 +928,24 @@ def _continuous_stats(df: pl.DataFrame, var: str) -> dict:
 
 
 def _categorical_stats(df: pl.DataFrame, var: str) -> dict:
-    counts = (df.group_by(var).agg(pl.len().alias("n"))
-              .filter(pl.col(var).is_not_null()))
-    return suppress_dict({str(row[var]): row["n"] for row in counts.iter_rows(named=True)})
+    """Suppressed counts per category, case- and space-insensitive.
+
+    "Female", "female" and " FEMALE " are one category, published under its CLIF
+    mCIDE spelling, so every site's keys line up for pooling. A value outside the
+    mCIDE list keeps its own (trimmed) spelling.
+    """
+    canonical = {v.lower(): v for v in _mcide_or_empty(var)}
+    totals: dict[str, int] = {}
+    for value, n in (df.group_by(var).agg(pl.len().alias("n"))
+                     .filter(pl.col(var).is_not_null()).iter_rows()):
+        text = str(value).strip()
+        key = canonical.get(text.lower(), text)
+        totals[key] = totals.get(key, 0) + n
+    return suppress_dict(totals)
+
+
+def _mcide_or_empty(var: str) -> frozenset:
+    try:
+        return mcide_values("patient", var)
+    except Exception:  # noqa: BLE001 — not a patient mCIDE column
+        return frozenset()

@@ -197,6 +197,31 @@ def _load_one_task(task: str, task_module, flair_config: str, cfg: dict,
         typer.echo(f"Wrote STROBE plot → {png}")
 
 
+@app.command("check-sofa")
+def check_sofa_cmd(
+    flair_config: str = typer.Option(..., "--flair-config",
+                                     help="Path to flair_config.yaml"),
+) -> None:
+    """Check the CLIF tables and categories clifpy needs for SOFA, before a run.
+
+    Prints only table and category names (no patient data); exits 1 if any are
+    missing, since SOFA in Table 1 would then be empty.
+    """
+    from flair_benchmark.cohort.clif import read_flair_config
+    from flair_benchmark.cohort.table1 import sofa_preflight
+
+    result = sofa_preflight(read_flair_config(flair_config))
+    for name in result["missing_tables"]:
+        typer.echo(f"MISSING table    clif_{name}")
+    for name in result["missing_categories"]:
+        typer.echo(f"MISSING category {name}")
+    if result["ok"]:
+        typer.echo("SOFA inputs: all present")
+    else:
+        typer.echo("SOFA inputs incomplete: Table 1 SOFA will be empty until fixed.", err=True)
+        raise typer.Exit(1)
+
+
 @app.command("build-report")
 def build_report_cmd(
     preds: str = typer.Argument(..., help="Predictions parquet path"),

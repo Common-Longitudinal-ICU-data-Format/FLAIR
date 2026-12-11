@@ -235,6 +235,7 @@ Optional performance settings for the vendored CLIF→MEDS ETL (`flair_benchmark
 | `flair init-config [--out DIR] [--force]` | Write the `flair_config.yaml` and `feature_config.yaml` templates. |
 | `flair list-tasks` | List the benchmark tasks. |
 | `flair load-task TASK [TASK ...] \| --all --flair-config PATH` | Build each task cohort into `OUT/<site>_flair_phi/TASK/`, and `table1.json` (STROBE `attrition`, cohort hashes, snapshot audit) + STROBE PNGs into `OUT/<site>_flair_non_phi_for_upload/TASK/`, where `OUT` is the config's `output_directory`. With `use_snapshot: no` it creates a new snapshot at `snapshot_path` (stops if one exists there); with `use_snapshot: yes` it rebuilds on the snapshot's frozen IDs and checks the four cohort hashes. Several tasks share one snapshot build. |
+| `flair check-sofa --flair-config PATH` | Check that the CLIF tables and categories clifpy needs for SOFA are present. Prints only table and category names; exits 1 if any are missing, because Table 1 SOFA would then be empty. Run it before `load-task`. |
 | `flair fe-meds --feature-config PATH --task cohort.parquet --out meds.parquet` | Extract a medication event table, cut per encounter at its latest `prediction_dttm`. Uses the `snapshot_path` of the `flair_config` the feature config points to. |
 | `flair build-report PREDS --task TASK --out DIR [--cohort cohort.parquet] [--mode episodic\|continuous]` | Score predictions into the aggregate JSON report bundle. |
 
