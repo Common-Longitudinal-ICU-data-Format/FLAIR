@@ -12,7 +12,7 @@ flair list-tasks
 
 | task | class | temporal pattern | prediction unit | type | threshold (dir) | clinical action |
 |---|---|---|---|---|---|---|
-| `icu_daily_mortality` | outcome | continuous | one-per-window (daily 07:00) | binary | 0.50 (above) | order a palliative care consult |
+| `icu_daily_mortality` | outcome | continuous | one-per-window (daily 07:00) | binary | 0.95 (above) | order a palliative care consult |
 | `icu_daily_ltach` | outcome | continuous | one-per-window (daily 07:00) | binary | 0.50 (above) | LTAC transfer planning |
 | `extubation_failure_24h` | intervention | episode | one-per-stay | binary | 0.10 (**below**) | extubate; otherwise keep the patient intubated |
 | `icu_readmission` | outcome | episode | one-per-stay | binary | 0.20 (above) | keep in ICU |
